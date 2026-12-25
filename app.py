@@ -1,10 +1,18 @@
 from flask import Flask, render_template, request, g
+from markupsafe import Markup, escape
+from urllib.parse import quote
 import sqlite3
 import re
 import random
 import os
 import threading
-from convert import is_cjk_char, normalize_pinyin_clean, normalize_pinyin_numbered, tone_marked_to_numbered
+from convert import (
+    decode_pinyin,
+    is_cjk_char,
+    normalize_pinyin_clean,
+    normalize_pinyin_numbered,
+    tone_marked_to_numbered,
+)
 
 app = Flask(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -78,6 +86,109 @@ def is_secondary_entry(definitions):
     if defs and all(d.startswith(('surname ', 'used in ')) for d in defs):
         return 1
     return 0
+
+
+# Matches CC-CEDICT cross-references like:
+#   隻|只[zhi1], 95後|95后[jiu3 wu3 hou4], B型超聲|B型超声[B xing2 chao1 sheng1], 道行[dao4 heng2]
+# or standalone numbered pinyin brackets like [pou1]
+_XREF_TOKEN = r'(?:[A-Za-z0-9]*[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af][A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]*)'
+_CEDICT_REF_RE = re.compile(
+    rf'(?:(?P<trad>{_XREF_TOKEN})\|(?P<simp>{_XREF_TOKEN})|(?P<single>{_XREF_TOKEN}))?\[(?P<pinyin>[^\]]+)\]'
+)
+_NUMBERED_PINYIN_RE = re.compile(r'^[A-Za-züÜ:,\s\'·0-9-]*[1-5][A-Za-züÜ:,\s\'·0-9-]*$')
+
+
+def _format_ref_pinyin(raw_pin):
+    if _NUMBERED_PINYIN_RE.match(raw_pin):
+        return decode_pinyin(raw_pin)
+    return raw_pin
+
+
+@app.template_filter('cedict_refs')
+def format_cedict_refs(text):
+    """Render CC-CEDICT inline references as safe clickable links with tone-marked pinyin."""
+    if not text:
+        return ''
+    parts = []
+    pos = 0
+    for m in _CEDICT_REF_RE.finditer(text):
+        start, end = m.span()
+        if start > pos:
+            chunk = str(escape(text[pos:start]))
+            chunk = chunk.replace('CL:', '<span class="xref-cl" title="Classifier / measure word">CL:</span>')
+            parts.append(chunk)
+
+        trad = m.group('trad')
+        simp = m.group('simp')
+        single = m.group('single')
+        raw_pin = m.group('pinyin')
+        pin = _format_ref_pinyin(raw_pin)
+
+        if trad and simp:
+            href = '/search?q=' + quote(simp, safe='')
+            if trad != simp:
+                hanzi_html = (
+                    f'<span class="xref-hanzi script-toggle" '
+                    f'data-simp="{escape(simp)}" data-trad="{escape(trad)}">{escape(simp)}</span>'
+                )
+            else:
+                hanzi_html = f'<span class="xref-hanzi">{escape(simp)}</span>'
+            parts.append(
+                f'<a href="{href}" class="xref-link" title="Look up {escape(simp)}">'
+                f'{hanzi_html} <span class="xref-pinyin">{escape(pin)}</span></a>'
+            )
+        elif single:
+            href = '/search?q=' + quote(single, safe='')
+            parts.append(
+                f'<a href="{href}" class="xref-link" title="Look up {escape(single)}">'
+                f'<span class="xref-hanzi">{escape(single)}</span> '
+                f'<span class="xref-pinyin">{escape(pin)}</span></a>'
+            )
+        else:
+            # Standalone pronunciation bracket like "also pr. [pou1]"
+            parts.append(f'<span class="xref-pinyin-inline">[{escape(pin)}]</span>')
+
+        pos = end
+
+    if pos < len(text):
+        chunk = str(escape(text[pos:]))
+        chunk = chunk.replace('CL:', '<span class="xref-cl" title="Classifier / measure word">CL:</span>')
+        parts.append(chunk)
+
+    return Markup(''.join(parts))
+
+
+@app.template_filter('cedict_plain')
+def format_cedict_plain(text):
+    """Format CC-CEDICT inline references as readable text with script-toggle spans (safe inside <summary>)."""
+    if not text:
+        return ''
+    parts = []
+    pos = 0
+    for m in _CEDICT_REF_RE.finditer(text):
+        start, end = m.span()
+        if start > pos:
+            parts.append(str(escape(text[pos:start])))
+        trad = m.group('trad')
+        simp = m.group('simp')
+        single = m.group('single')
+        pin = _format_ref_pinyin(m.group('pinyin'))
+        if trad and simp:
+            if trad != simp:
+                parts.append(
+                    f'<span class="script-toggle" data-simp="{escape(simp)}" data-trad="{escape(trad)}">'
+                    f'{escape(simp)}</span> {escape(pin)}'
+                )
+            else:
+                parts.append(f'{escape(simp)} {escape(pin)}')
+        elif single:
+            parts.append(f'{escape(single)} {escape(pin)}')
+        else:
+            parts.append(f'[{escape(pin)}]')
+        pos = end
+    if pos < len(text):
+        parts.append(str(escape(text[pos:])))
+    return Markup(''.join(parts))
 
 def get_example_sentences(characters, limit=5):
     """Get example sentences containing the given characters, favoring concise sentences."""

@@ -83,7 +83,7 @@
 				</div>
 				<div class="defs-preview">
 					{% set def_list = row['definitions'].split('/') %}
-					<span class="def-item">{{ def_list[0] }}{% if def_list|length > 1 %}...{% endif %}</span>
+					<span class="def-item">{{ def_list[0]|cedict_plain }}{% if def_list|length > 1 %}...{% endif %}</span>
 				</div>
 			</summary>
 
@@ -94,7 +94,7 @@
 						<ul class="full-defs">
 							{% for meaning in row['definitions'].split('/') %}
 							{% if meaning %}
-							<li class="def-line">{{ meaning }}</li>
+							<li class="def-line">{{ meaning|cedict_refs }}</li>
 							{% endif %}
 							{% endfor %}
 						</ul>
@@ -138,12 +138,12 @@
 										{% for group in char_row.grouped_entries %}
 										<div class="def-group">
 											{% set short_group_defs = group.definitions[:3] %}
-											{{ short_group_defs|join('; ') }}
+											{{ short_group_defs|join('; ')|cedict_refs }}
 										</div>
 										{% endfor %}
 									</div>
 									{% else %}
-									{{ char_row['short_definitions'] }}
+									{{ char_row['short_definitions']|cedict_refs }}
 									{% endif %}
 								</td>
 							</tr>

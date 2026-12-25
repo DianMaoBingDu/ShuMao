@@ -71,7 +71,7 @@
 							{% endif %}
 							<ul>
 								{% for def in group.definitions %}
-								<li>{{ def }}</li>
+								<li>{{ def|cedict_refs }}</li>
 								{% endfor %}
 							</ul>
 						</div>
@@ -79,7 +79,7 @@
 						{% elif segment.definitions %}
 						<ul>
 							{% for def in segment.definitions.split('/') %}
-							{% if def %}<li>{{ def }}</li>{% endif %}
+							{% if def %}<li>{{ def|cedict_refs }}</li>{% endif %}
 							{% endfor %}
 						</ul>
 						{% else %}
