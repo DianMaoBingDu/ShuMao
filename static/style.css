@@ -63,7 +63,7 @@ header {
     /* Make it circular if it isn't transparent, but it handles transparent ok */
 }
 
-h1.site-title {
+.site-title {
     font-size: 1.8rem;
     font-weight: 700;
     margin: 0;
@@ -955,59 +955,16 @@ footer a {
     margin-bottom: 2px;
 }
 
-/* POS Coloring (Top border or color) */
-.pos-n {
-    border-bottom: 3px solid #3498db;
-}
-
-/* Noun - Blue */
-.pos-v {
-    border-bottom: 3px solid #e74c3c;
-}
-
-/* Verb - Red */
-.pos-a {
-    border-bottom: 3px solid #f1c40f;
-}
-
-/* Adjective - Yellow */
-.pos-r {
-    border-bottom: 3px solid #9b59b6;
-}
-
-/* Pronoun - Purple */
-.pos-d {
-    border-bottom: 3px solid #2ecc71;
-}
-
-/* Adverb - Green */
-.pos-p {
-    border-bottom: 3px solid #e67e22;
-}
-
-/* Preposition - Orange */
-.pos-c {
-    border-bottom: 3px solid #7f8c8d;
-}
-
-/* Conjunction - Gray */
-.pos-u {
-    border-bottom: 3px solid #95a5a6;
-}
-
-/* Particle - Gray-ish */
-.pos-x {
-    border-bottom: 3px solid transparent;
-}
-
 /* Popup Styling */
 .segment-popup {
     display: none;
     position: absolute;
     bottom: 100%;
     left: 50%;
-    transform: translateX(-50%);
-    width: 250px;
+    transform: translateX(calc(-50% + var(--popup-shift, 0px)));
+    width: 260px;
+    max-width: calc(100vw - 24px);
+    box-sizing: border-box;
     background: white;
     border: 1px solid #eee;
     box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
@@ -1017,6 +974,11 @@ footer a {
     /* Limit height and scroll */
     max-height: 300px;
     overflow-y: auto;
+}
+
+.segment-popup.popup-below {
+    bottom: auto;
+    top: 100%;
 }
 
 /* Show popup on hover or focus */
@@ -1029,9 +991,11 @@ footer a {
 .popup-header {
     display: flex;
     justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
     border-bottom: 1px solid #eee;
     padding-bottom: 5px;
-    margin-bottom: 5px;
+    margin-bottom: 6px;
 }
 
 .popup-word {
@@ -1040,13 +1004,21 @@ footer a {
 }
 
 .popup-pinyin {
-    color: #888;
+    color: #c9404b;
+    font-weight: 600;
+}
+
+.popup-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
 }
 
 .popup-pos {
     font-size: 0.8rem;
     color: #666;
-    margin-bottom: 2px;
 }
 
 .popup-hsk {
@@ -1056,7 +1028,7 @@ footer a {
     display: inline-block;
     padding: 2px 6px;
     border-radius: 4px;
-    margin-bottom: 5px;
+    font-weight: 600;
 }
 
 .popup-defs ul {
@@ -1067,6 +1039,38 @@ footer a {
 
 .popup-defs li {
     margin-bottom: 3px;
+}
+
+.popup-lookup-link {
+    display: inline-block;
+    margin-top: 10px;
+    padding-top: 8px;
+    width: 100%;
+    border-top: 1px dashed #eee;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #c9404b;
+    text-decoration: none;
+}
+
+.popup-lookup-link:hover {
+    text-decoration: underline;
+}
+
+.analyze-notice {
+    margin-bottom: 1.25rem;
+    padding: 0.75rem 1rem;
+    border-radius: 8px;
+    background: #fff8e6;
+    border: 1px solid #f0d78c;
+    color: #665015;
+    font-size: 0.92rem;
+}
+
+.analyze-notice.analyze-error {
+    background: #fff0f0;
+    border-color: #f0b5b5;
+    color: #8a1f1f;
 }
 
 .no-defs {
@@ -1255,6 +1259,23 @@ textarea#analyzeInput:focus {
 
 .pos-num {
     border-bottom: 3px solid #1abc9c;
+}
+
+.pos-det {
+    border-bottom: 3px solid #8e44ad;
+}
+
+.pos-intj {
+    border-bottom: 3px solid #e84393;
+}
+
+.pos-sym {
+    border-bottom: 3px solid #636e72;
+}
+
+.pos-punct,
+.pos-x {
+    border-bottom: 3px solid transparent;
 }
 
 /* Responsiveness */

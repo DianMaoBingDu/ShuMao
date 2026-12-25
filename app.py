@@ -3,23 +3,39 @@ import sqlite3
 import re
 import random
 import os
-import stanza
-from convert import normalize_pinyin_clean, normalize_pinyin_numbered, tone_marked_to_numbered
+import threading
+from convert import is_cjk_char, normalize_pinyin_clean, normalize_pinyin_numbered, tone_marked_to_numbered
 
 app = Flask(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BASE_DIR, 'resources', 'dictionary.db')
 
-# Initialize Stanza locally
+# Lazy-load Stanza pipelines on first /analyze request so server startup is instant
 stanza_model_dir = os.path.join(BASE_DIR, 'resources', 'stanza_resources')
-if not os.path.exists(stanza_model_dir):
-    os.makedirs(stanza_model_dir, exist_ok=True)
+_stanza_pipelines = {}
+_stanza_lock = threading.Lock()
 
-# Initialize global pipelines to keep them in memory
-print("Loading Stanza pipelines...")
-nlp_hans = stanza.Pipeline('zh-hans', model_dir=stanza_model_dir, processors='tokenize,pos', download_method=None)
-nlp_hant = stanza.Pipeline('zh-hant', model_dir=stanza_model_dir, processors='tokenize,pos', download_method=None)
-print("Stanza pipelines loaded!")
+
+def get_stanza_pipeline(model):
+    """Lazily import and load the requested Stanza pipeline ('zh-hans' or 'zh-hant')."""
+    lang = 'zh-hant' if model == 'hant' else 'zh-hans'
+    if lang in _stanza_pipelines:
+        return _stanza_pipelines[lang]
+    with _stanza_lock:
+        if lang in _stanza_pipelines:
+            return _stanza_pipelines[lang]
+        import stanza
+        os.makedirs(stanza_model_dir, exist_ok=True)
+        print(f"Loading Stanza pipeline ({lang})...")
+        pipeline = stanza.Pipeline(
+            lang,
+            model_dir=stanza_model_dir,
+            processors='tokenize,pos',
+            download_method=None,
+        )
+        _stanza_pipelines[lang] = pipeline
+        print(f"Stanza pipeline ({lang}) loaded!")
+        return pipeline
 
 def get_db():
     db = getattr(g, '_database', None)
@@ -413,106 +429,218 @@ POS_MAPPING = {
     'Space': 'Space'
 }
 
+MAX_ANALYZE_CHARS = 1000
+COMMON_PARTICLES = frozenset('的地得了着过過吗嗎呢吧啊呀嘛啦')
+COMMON_PRONOUNS = frozenset(('我', '你', '妳', '他', '她', '它', '牠', '我们', '我們', '你们', '你們', '他们', '他們', '她们', '她們', '这', '這', '那'))
+
+
+def fetch_dict_entries_batch(words):
+    """Fetch dictionary rows for a collection of words in a single batched query."""
+    unique = [w for w in dict.fromkeys(words) if w]
+    if not unique:
+        return {}
+    mapping = {}
+    # Chunk to stay well under SQLite's bind parameter limit
+    chunk_size = 400
+    for start in range(0, len(unique), chunk_size):
+        chunk = unique[start:start + chunk_size]
+        placeholders = ','.join(['?'] * len(chunk))
+        rows = query_db(
+            f'SELECT * FROM dictionary WHERE simplified IN ({placeholders}) OR traditional IN ({placeholders})',
+            chunk + chunk,
+        )
+        for row in rows:
+            for key in (row['simplified'], row['traditional']):
+                if key in chunk:
+                    mapping.setdefault(key, []).append(row)
+    return mapping
+
+
+def split_oov_token(token, dict_map):
+    """Split a merged out-of-vocabulary multi-char CJK token via greedy longest dictionary match."""
+    parts = []
+    i = 0
+    n = len(token)
+    while i < n:
+        matched = None
+        for end in range(n, i, -1):
+            sub = token[i:end]
+            if sub in dict_map:
+                matched = sub
+                break
+        if matched:
+            parts.append(matched)
+            i += len(matched)
+        else:
+            parts.append(token[i])
+            i += 1
+    return parts
+
+
+def build_segment_data(word, flag, rows):
+    human_pos = POS_MAPPING.get(flag, flag)
+    segment_data = {
+        'word': word,
+        'pos': flag,
+        'human_pos': human_pos,
+        'pinyin': '',
+        'definitions': '',
+        'hsk_level': 0,
+        'grouped_entries': [],
+        'has_dict': bool(rows),
+    }
+    if not rows:
+        return segment_data
+
+    # Deduplicate rows by id and sort canonically so primary/HSK readings come first
+    seen_ids = set()
+    unique_rows = []
+    for row in rows:
+        if row['id'] not in seen_ids:
+            seen_ids.add(row['id'])
+            unique_rows.append(row)
+    unique_rows.sort(
+        key=lambda r: (
+            is_secondary_entry(r['definitions']),
+            r['hsk_level'] if r['hsk_level'] > 0 else 10,
+            r['id'],
+        )
+    )
+
+    groups = {}
+    min_hsk = 100
+    for row in unique_rows:
+        pinyin = row['pinyin_marks'] or "Unknown"
+        sec = is_secondary_entry(row['definitions'])
+        hsk = row['hsk_level'] if row['hsk_level'] > 0 else 10
+        if pinyin not in groups:
+            groups[pinyin] = {'definitions': [], 'secondary': sec, 'hsk': hsk}
+        else:
+            groups[pinyin]['secondary'] = min(groups[pinyin]['secondary'], sec)
+            groups[pinyin]['hsk'] = min(groups[pinyin]['hsk'], hsk)
+
+        for d in row['definitions'].split('/'):
+            if d and d not in groups[pinyin]['definitions']:
+                groups[pinyin]['definitions'].append(d)
+
+        if 0 < row['hsk_level'] < min_hsk:
+            min_hsk = row['hsk_level']
+
+    grouped_entries = [
+        {'pinyin': pin, 'definitions': data['definitions'], '_order': (data['secondary'], data['hsk'], pin)}
+        for pin, data in groups.items()
+    ]
+    grouped_entries.sort(key=lambda x: x.pop('_order'))
+
+    segment_data['grouped_entries'] = grouped_entries
+    segment_data['pinyin'] = " / ".join(g['pinyin'] for g in grouped_entries)
+    segment_data['definitions'] = "/".join(d for g in grouped_entries for d in g['definitions'])
+    segment_data['hsk_level'] = min_hsk if min_hsk != 100 else 0
+    return segment_data
+
+
 @app.route('/analyze')
 def analyze():
-    
-    # Check if 'text' parameter exists in the URL
     if 'text' in request.args:
         text = request.args.get('text', '').strip()
         model = request.args.get('model', 'hans').strip()
-        # If text is empty (user submitted empty form), use default
+        if model not in ('hans', 'hant'):
+            model = 'hans'
         if not text:
-            text = "我喜欢可爱的猫"
+            text = "我喜欢可爱的猫" if model == 'hans' else "我喜歡可愛的貓"
+        truncated = len(text) > MAX_ANALYZE_CHARS
+        if truncated:
+            text = text[:MAX_ANALYZE_CHARS]
+        explicit_model = 'model' in request.args
     else:
-        # Initial page load without query param
         text = ""
         model = "hans"
-    
-    if not text:
-        return render_template('analyze.html', analyzed_segments=[], model=model)
-    
-    # Process text with Stanza using correct model
-    if model == 'hant':
-        doc = nlp_hant(text)
-    else:
-        doc = nlp_hans(text)
-    
-    analyzed_segments = []
-    
-    db = get_db()
-    
-    for sentence in doc.sentences:
-        for word_obj in sentence.words:
-            word = word_obj.text
-            flag = word_obj.upos  # Universal POS tag
-            # Get human readable POS tag
-            human_pos = POS_MAPPING.get(flag, flag)
+        truncated = False
+        explicit_model = False
 
-            # Skip purely whitespace segments if you want, or keep them for formatting
-            if not word.strip():
-                analyzed_segments.append({
-                    'word': word,
-                    'pos': 'Space',
-                    'definitions': None
-                })
-                continue
-                
-            # Query dictionary for this word
-            # We fetch ALL matches to handle homographs
-            rows = query_db('SELECT * FROM dictionary WHERE simplified = ? OR traditional = ?', [word, word])
-            
-            segment_data = {
+    if not text:
+        return render_template(
+            'analyze.html',
+            text="",
+            analyzed_segments=[],
+            model=model,
+            explicit_model=explicit_model,
+            analysis_error=None,
+            truncated=False,
+        )
+
+    try:
+        nlp = get_stanza_pipeline(model)
+        doc = nlp(text)
+    except Exception as e:
+        return render_template(
+            'analyze.html',
+            text=text,
+            analyzed_segments=[],
+            model=model,
+            explicit_model=explicit_model,
+            analysis_error=f"Sentence analysis models could not be loaded: {e}",
+            truncated=truncated,
+        )
+
+    raw_tokens = [
+        (word_obj.text, word_obj.upos)
+        for sentence in doc.sentences
+        for word_obj in sentence.words
+    ]
+
+    # 1. Batch lookup all tokens emitted by Stanza
+    non_space_words = [w for w, _ in raw_tokens if w.strip()]
+    dict_map = fetch_dict_entries_batch(non_space_words)
+
+    # 2. Collect substrings of any OOV multi-character CJK tokens (e.g. Stanza merging 的猫)
+    oov_candidates = set()
+    for word, _ in raw_tokens:
+        if len(word) >= 2 and word not in dict_map and all(is_cjk_char(ch) for ch in word):
+            n = len(word)
+            for i in range(n):
+                for j in range(i + 1, n + 1):
+                    sub = word[i:j]
+                    if sub not in dict_map:
+                        oov_candidates.add(sub)
+    if oov_candidates:
+        dict_map.update(fetch_dict_entries_batch(oov_candidates))
+
+    # 3. Build segments (splitting OOV multi-char tokens only when every part resolves)
+    analyzed_segments = []
+    for word, flag in raw_tokens:
+        if not word.strip():
+            analyzed_segments.append({
                 'word': word,
-                'pos': flag,
-                'human_pos': human_pos,
-                'pinyin': '',
-                'definitions': '',
-                'hsk_level': 0
-            }
-            
-            if rows:
-                groups = {}
-                min_hsk = 100 
-                
-                for row in rows:
-                    pinyin = row['pinyin_marks']
-                    if not pinyin: pinyin = "Unknown"
-                    
-                    if pinyin not in groups:
-                        groups[pinyin] = {'definitions': []}
-                    
-                    defs = row['definitions'].split('/')
-                    for d in defs:
-                        if d and d not in groups[pinyin]['definitions']:
-                            groups[pinyin]['definitions'].append(d)
-                    
-                    hsk = row['hsk_level']
-                    if hsk > 0 and hsk < min_hsk:
-                        min_hsk = hsk
-                
-                # Convert to sorted list
-                grouped_entries = []
-                for pin, data in groups.items():
-                    grouped_entries.append({
-                        'pinyin': pin,
-                        'definitions': data['definitions']
-                    })
-                grouped_entries.sort(key=lambda x: x['pinyin'])
-                
-                segment_data['grouped_entries'] = grouped_entries
-                
-                # Backwards compatibility
-                segment_data['pinyin'] = " / ".join([g['pinyin'] for g in grouped_entries])
-                all_defs = [d for g in grouped_entries for d in g['definitions']]
-                segment_data['definitions'] = "/".join(all_defs)
-                segment_data['hsk_level'] = min_hsk if min_hsk != 100 else 0
-            else:
-                # Fallback: maybe it's punctuation or a name not in dict
-                pass
-                
-            analyzed_segments.append(segment_data)
-        
-    return render_template('analyze.html', text=text, analyzed_segments=analyzed_segments, model=model)
+                'pos': 'Space',
+                'definitions': None,
+            })
+            continue
+
+        if len(word) >= 2 and word not in dict_map and all(is_cjk_char(ch) for ch in word):
+            parts = split_oov_token(word, dict_map)
+            if len(parts) > 1 and any(p in dict_map for p in parts):
+                for part in parts:
+                    if part in COMMON_PARTICLES:
+                        part_flag = 'PART'
+                    elif part in COMMON_PRONOUNS:
+                        part_flag = 'PRON'
+                    else:
+                        part_flag = flag
+                    analyzed_segments.append(build_segment_data(part, part_flag, dict_map.get(part, [])))
+                continue
+
+        analyzed_segments.append(build_segment_data(word, flag, dict_map.get(word, [])))
+
+    return render_template(
+        'analyze.html',
+        text=text,
+        analyzed_segments=analyzed_segments,
+        model=model,
+        explicit_model=explicit_model,
+        analysis_error=None,
+        truncated=truncated,
+    )
 
 
 if __name__ == '__main__':
