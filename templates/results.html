@@ -162,7 +162,7 @@
 	{% if total_pages > 1 %}
 	<div class="pagination">
 		{% if page > 1 %}
-		<a href="?q={{ query }}&page={{ page - 1 }}" class="page-button">← Previous</a>
+		<a href="?q={{ query|urlencode }}&page={{ page - 1 }}" class="page-button">← Previous</a>
 		{% else %}
 		<span class="page-button disabled">← Previous</span>
 		{% endif %}
@@ -170,14 +170,14 @@
 		{% for p in range(1, total_pages + 1) %}
 		{% if p == page %}
 		<span class="page-button current">{{ p }}</span>
-		{% elif p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %} <a href="?q={{ query }}&page={{ p }}"
+		{% elif p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %} <a href="?q={{ query|urlencode }}&page={{ p }}"
 			class="page-button">{{ p }}</a>
 			{% elif p == page - 3 or p == page + 3 %}
 			<span class="page-ellipsis">...</span>
 			{% endif %}
 			{% endfor %}
 
-			{% if page < total_pages %} <a href="?q={{ query }}&page={{ page + 1 }}" class="page-button">Next →</a>
+			{% if page < total_pages %} <a href="?q={{ query|urlencode }}&page={{ page + 1 }}" class="page-button">Next →</a>
 				{% else %}
 				<span class="page-button disabled">Next →</span>
 				{% endif %}
