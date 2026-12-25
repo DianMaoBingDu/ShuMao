@@ -202,7 +202,7 @@ class HandwritingBoard {
 }
 
 // Global initialization helper
-function initHandwriting(containerId, inputId) {
+function initHandwriting(containerId, inputId, toggleId) {
     const container = document.getElementById(containerId);
     if (!container) return;
 
@@ -211,6 +211,15 @@ function initHandwriting(containerId, inputId) {
     const input = document.getElementById(inputId);
     const clearBtn = container.querySelector('.clear-btn');
     const undoBtn = container.querySelector('.undo-btn');
+    const closeBtn = container.querySelector('.close-btn');
+    const toggleBtn = toggleId ? document.getElementById(toggleId) : null;
+
+    const setOpen = (isOpen) => {
+        container.style.display = isOpen ? 'block' : 'none';
+        if (toggleBtn) {
+            toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }
+    };
 
     const board = new HandwritingBoard({
         canvas: canvas,
@@ -219,12 +228,13 @@ function initHandwriting(containerId, inputId) {
             candidatesArea.innerHTML = '';
             candidates.forEach(c => {
                 const btn = document.createElement('button');
+                btn.type = 'button';
                 btn.className = 'candidate-item';
                 btn.textContent = c.hanzi;
-                btn.onclick = () => {
+                btn.onclick = (e) => {
+                    e.stopPropagation();
                     input.value += c.hanzi;
                     board.clear();
-                    // Optionally trigger search or focus input
                     input.focus();
                 };
                 candidatesArea.appendChild(btn);
@@ -232,8 +242,44 @@ function initHandwriting(containerId, inputId) {
         }
     });
 
+    // Give immediate feedback if user draws before WASM finishes initializing
+    const origLookup = board.lookup.bind(board);
+    board.lookup = () => {
+        if (board.strokes.length > 0 && !(window.wasm_bindgen && typeof wasm_bindgen.lookup === 'function')) {
+            candidatesArea.innerHTML = '<span class="hw-loading">Loading…</span>';
+            if (window.hanziLookupReady && typeof window.hanziLookupReady.then === 'function') {
+                window.hanziLookupReady.then(() => {
+                    if (board.strokes.length > 0) origLookup();
+                });
+            }
+            return;
+        }
+        origLookup();
+    };
+
     if (clearBtn) clearBtn.onclick = () => board.clear();
     if (undoBtn) undoBtn.onclick = () => board.undo();
+    if (closeBtn) closeBtn.onclick = () => setOpen(false);
+    if (toggleBtn) {
+        toggleBtn.onclick = (e) => {
+            e.stopPropagation();
+            setOpen(container.style.display === 'none');
+        };
+    }
+
+    // Close on Escape key or clicking outside the panel
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && container.style.display !== 'none') {
+            setOpen(false);
+            if (toggleBtn) toggleBtn.focus();
+        }
+    });
+    document.addEventListener('click', (e) => {
+        if (container.style.display === 'none' || !e.target.isConnected) return;
+        if (!container.contains(e.target) && (!toggleBtn || !toggleBtn.contains(e.target))) {
+            setOpen(false);
+        }
+    });
 
     return board;
 }

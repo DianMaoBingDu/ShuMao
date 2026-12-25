@@ -6,7 +6,7 @@
 <header class="results-header">
     <a href="/" class="logo-container">
         <img src="{{ url_for('static', filename='logo.png') }}" alt="ShuMao Logo" class="logo-img">
-        <h1 class="site-title">书猫 ShuMao</h1>
+        <span class="site-title"><span class="script-toggle" data-simp="书猫" data-trad="書貓">书猫</span> ShuMao</span>
     </a>
 </header>
 
@@ -17,9 +17,9 @@
         <p><strong>ShuMao (书猫, lit. book cat)</strong> is an English-Chinese dictionary website inspired by <a
                 href="https://www.mdbg.net/">MDBG</a>.</p>
 
-        <p>Unlike most online dictionaries, ShuMao is open-source and does not rely on external network services,
-            allowing it to be self-hosted for privacy or reliability concerns. <a
-                href="https://github.com/DianMaoBingDu/ShuMao">GitHub</a></p>
+        <p>Unlike most online dictionaries, ShuMao is open-source (<a
+                href="https://github.com/DianMaoBingDu/ShuMao">view on GitHub</a>) and does not rely on external
+            network services, allowing it to be self-hosted for privacy or reliability.</p>
 
         <h2 class="about-heading">Resources</h2>
         <ul class="about-list">
@@ -42,4 +42,12 @@
 
     </div>
 </div>
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        if ((localStorage.getItem('scriptPreference') || 'simp') === 'trad') {
+            document.querySelectorAll('.script-toggle').forEach(el => el.textContent = el.dataset.trad);
+            document.title = 'About - 書貓 ShuMao';
+        }
+    });
+</script>
 {% endblock %}

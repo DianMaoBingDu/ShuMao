@@ -2,13 +2,28 @@
     --bg-color: #fff0f5;
     /* Lavender Blush */
     --card-bg: #ffffff;
-    --text-color: #4a4a4a;
+    --card-border: transparent;
+    --text-color: #3f3f42;
     --accent-color: #ffb7b2;
-    /* Melon */
+    /* Melon (decorative borders/highlights) */
     --accent-hover: #ff9e99;
-    --secondary-text: #888;
+    --accent-text: #c9404b;
+    /* WCAG AA (4.86:1 on white) */
+    --accent-btn: #c9404b;
+    --accent-btn-hover: #b83541;
+    --secondary-text: #6e6e73;
     --border-radius: 12px;
     --shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
+}
+
+html.calm-mode {
+    --bg-color: #f8f7f8;
+    --card-border: #ece8ea;
+    --shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+}
+
+html.calm-mode #catboy-container {
+    display: none;
 }
 
 body {
@@ -18,12 +33,14 @@ body {
     margin: 0;
     padding: 0;
     line-height: 1.6;
+    transition: background-color 0.25s ease;
 }
 
 .container {
     max-width: 800px;
     margin: 0 auto;
     padding: 2rem;
+    padding-bottom: 4.5rem;
     box-sizing: border-box;
     width: 100%;
     position: relative;
@@ -47,6 +64,7 @@ header {
     padding: 1rem 20px;
     /* Match .results-container padding horizontal */
     justify-content: space-between !important;
+    gap: 1.5rem;
 }
 
 .logo-container {
@@ -54,6 +72,7 @@ header {
     align-items: center;
     text-decoration: none;
     color: var(--text-color);
+    flex-shrink: 0;
 }
 
 .logo-img {
@@ -67,8 +86,7 @@ header {
     font-size: 1.8rem;
     font-weight: 700;
     margin: 0;
-    color: #ff6b6b;
-    /* Slightly darker pink/red for title */
+    color: var(--accent-text);
 }
 
 /* Search Box */
@@ -76,6 +94,7 @@ header {
     background: var(--card-bg);
     padding: 3rem 2rem;
     border-radius: var(--border-radius);
+    border: 1px solid var(--card-border);
     box-shadow: var(--shadow);
     text-align: center;
 }
@@ -119,11 +138,11 @@ header {
     align-items: center;
     justify-content: center;
     gap: 10px;
-    font-size: 0.9rem;
+    font-size: 0.92rem;
 }
 
 .homepage-link {
-    color: var(--accent-hover);
+    color: var(--accent-text);
     text-decoration: none;
     font-weight: 500;
     position: relative;
@@ -137,12 +156,12 @@ header {
     left: 0;
     width: 0;
     height: 1.5px;
-    background: var(--accent-color);
+    background: var(--accent-text);
     transition: width 0.25s ease;
 }
 
 .homepage-link:hover {
-    color: #ff6b6b;
+    color: var(--accent-btn-hover);
 }
 
 .homepage-link:hover::after {
@@ -163,6 +182,12 @@ header {
     justify-content: center;
 }
 
+.results-header .search-form {
+    flex: 1;
+    max-width: 520px;
+    justify-content: flex-end;
+}
+
 input[type="text"] {
     width: 60%;
     padding: 12px 20px;
@@ -174,11 +199,11 @@ input[type="text"] {
 }
 
 input[type="text"]:focus {
-    border-color: var(--accent-color);
+    border-color: var(--accent-text);
 }
 
 button[type="submit"] {
-    background-color: var(--accent-color);
+    background-color: var(--accent-btn);
     color: white;
     border: none;
     padding: 12px 30px;
@@ -186,12 +211,17 @@ button[type="submit"] {
     font-weight: 600;
     border-radius: 25px;
     cursor: pointer;
-    transition: background-color 0.3s, transform 0.1s;
+    transition: background-color 0.2s, transform 0.1s;
 }
 
 button[type="submit"]:hover {
-    background-color: var(--accent-hover);
+    background-color: var(--accent-btn-hover);
     transform: translateY(-1px);
+}
+
+button[type="submit"].results-search-submit {
+    padding: 8px 20px;
+    font-size: 0.95rem;
 }
 
 /* Results Page Specifics */
@@ -231,15 +261,15 @@ button[type="submit"]:hover {
 }
 
 .page-button:hover:not(.disabled):not(.current) {
-    background: var(--accent-color);
+    background: var(--accent-btn);
     color: white;
-    border-color: var(--accent-color);
+    border-color: var(--accent-btn);
 }
 
 .page-button.current {
-    background: var(--accent-color);
+    background: var(--accent-btn);
     color: white;
-    border-color: var(--accent-color);
+    border-color: var(--accent-btn);
     font-weight: 600;
 }
 
@@ -288,7 +318,8 @@ button[type="submit"]:hover {
     background: #f0f0f0;
 }
 
-.switch-option[data-mode="simp"] {
+.switch-option[data-mode="simp"],
+.switch-option[data-mode="cats"] {
     order: 1;
 }
 
@@ -296,15 +327,31 @@ button[type="submit"]:hover {
     order: 2;
 }
 
-.switch-option[data-mode="trad"] {
+.switch-option[data-mode="trad"],
+.switch-option[data-mode="calm"] {
     order: 3;
 }
 
 #scriptToggle:not(:checked)~.switch-option[data-mode="simp"],
-#scriptToggle:checked~.switch-option[data-mode="trad"] {
-    color: var(--accent-color);
+#scriptToggle:checked~.switch-option[data-mode="trad"],
+#modeToggle:not(:checked)~.switch-option[data-mode="cats"],
+#modeToggle:checked~.switch-option[data-mode="calm"] {
+    color: var(--accent-text);
     background: #fff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
+.mode-switch-dock {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 900;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(8px);
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
 }
 
 .switch-slider {
@@ -318,15 +365,23 @@ button[type="submit"]:hover {
     order: 2;
 }
 
-#scriptToggle {
+#scriptToggle,
+#modeToggle {
     position: absolute;
     opacity: 0;
     width: 0;
     height: 0;
 }
 
-#scriptToggle:checked~.switch-slider {
-    background: var(--accent-color);
+#scriptToggle:checked~.switch-slider,
+#modeToggle:checked~.switch-slider {
+    background: var(--accent-btn);
+}
+
+#scriptToggle:focus-visible~.switch-slider,
+#modeToggle:focus-visible~.switch-slider {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
 }
 
 .switch-slider::before {
@@ -341,7 +396,8 @@ button[type="submit"]:hover {
     transition: transform 0.3s;
 }
 
-#scriptToggle:checked~.switch-slider::before {
+#scriptToggle:checked~.switch-slider::before,
+#modeToggle:checked~.switch-slider::before {
     transform: translateX(20px);
 }
 
@@ -349,6 +405,7 @@ button[type="submit"]:hover {
 .result-card {
     background: white;
     border-radius: 8px;
+    border: 1px solid var(--card-border);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
     padding: 0.75rem 1rem;
     margin-bottom: 0.5rem;
@@ -407,7 +464,7 @@ button[type="submit"]:hover {
 
 .pinyin {
     font-size: 1.1rem;
-    color: var(--accent-color);
+    color: var(--accent-text);
     font-weight: 500;
 }
 
@@ -526,7 +583,7 @@ button[type="submit"]:hover {
 
 .char-writer-container:hover {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    border-color: var(--accent-color);
+    border-color: var(--accent-text);
 }
 
 .char-writer-container.large {
@@ -536,7 +593,7 @@ button[type="submit"]:hover {
 
 .pinyin-cell {
     font-weight: 600;
-    color: var(--accent-color);
+    color: var(--accent-text);
     white-space: nowrap;
     width: 1%;
     /* Shrink to fit */
@@ -702,8 +759,20 @@ footer {
 }
 
 footer a {
-    color: var(--accent-color);
+    color: var(--accent-text);
     text-decoration: none;
+}
+
+.char-fallback-glyph {
+    font-size: 2.2rem;
+    font-weight: 500;
+    color: var(--text-color);
+    line-height: 1;
+    user-select: all;
+}
+
+.char-fallback-glyph.large {
+    font-size: 4rem;
 }
 
 /* Navigation Links */
@@ -729,11 +798,10 @@ footer a {
 }
 
 .nav-link.active {
-    color: #e74c3c;
+    color: var(--accent-text);
     background-color: #fceceb;
 }
 
-/* Footer */
 /* Background Animation */
 #catboy-container {
     position: fixed;
@@ -749,12 +817,18 @@ footer a {
 .floundering-catboy {
     position: absolute;
     top: -100px;
-    /* Start above screen */
     opacity: 0.3;
-    /* Subtle */
     animation-name: flounder;
     animation-timing-function: linear;
     animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .floundering-catboy {
+        animation: none;
+        top: auto;
+        opacity: 0.15;
+    }
 }
 
 @keyframes flounder {
@@ -799,7 +873,7 @@ footer a {
     border: none;
     padding: 0;
     margin: 0;
-    color: #888;
+    color: #666;
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -808,7 +882,7 @@ footer a {
 }
 
 .handwriting-toggle:hover {
-    color: var(--accent-hover);
+    color: var(--accent-text);
 }
 
 .handwriting-toggle.small {
@@ -817,68 +891,76 @@ footer a {
 
 .handwriting-panel {
     background: white;
-    border: 1px solid #ddd;
+    border: 1px solid #e0dce0;
     border-radius: var(--border-radius);
-    box-shadow: var(--shadow);
-    padding: 15px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+    padding: 12px;
     z-index: 1000;
     position: absolute;
-    top: calc(100% + 10px);
-    /* Dock below input */
+    top: calc(100% + 8px);
     right: 0;
-    width: 320px;
+    width: 280px;
     box-sizing: border-box;
 }
 
 .handwriting-header {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 10px;
-    gap: 10px;
+    flex-direction: column;
+    align-items: stretch;
+    margin-bottom: 8px;
+    gap: 8px;
 }
 
 .handwriting-candidates {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    flex: 1;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    align-items: center;
+    gap: 6px;
     min-height: 40px;
-    background: #fdfdfd;
-    padding: 5px;
+    background: #fafafa;
+    padding: 4px 6px;
     border-radius: 8px;
     border: 1px solid #eee;
 }
 
+.hw-loading {
+    font-size: 0.85rem;
+    color: var(--secondary-text);
+    padding: 0 4px;
+}
+
 .candidate-item {
-    font-size: 1.5rem;
+    font-size: 1.35rem;
     padding: 2px 8px;
     background: white;
-    border: 1px solid #eee;
+    border: 1px solid #e6e6e6;
     border-radius: 4px;
     cursor: pointer;
     color: var(--text-color);
-    transition: all 0.2s;
+    flex-shrink: 0;
+    transition: all 0.15s;
 }
 
 .candidate-item:hover {
-    background: var(--bg-color);
-    border-color: var(--accent-color);
+    background: #fff0f5;
+    border-color: var(--accent-text);
 }
 
 .handwriting-controls {
     display: flex;
-    gap: 5px;
+    gap: 6px;
+    order: -1;
 }
 
 .handwriting-controls button {
-    padding: 6px 12px;
-    font-size: 0.85rem;
+    padding: 4px 10px;
+    font-size: 0.82rem;
     background: #f5f5f5;
     border: 1px solid #ddd;
     border-radius: 6px;
     cursor: pointer;
-    color: #666;
+    color: #555;
 }
 
 .handwriting-controls button:hover {
@@ -887,14 +969,14 @@ footer a {
 
 .handwriting-controls .close-btn {
     margin-left: auto;
-    padding: 4px 8px;
-    font-size: 1rem;
-    color: #999;
+    padding: 2px 8px;
+    font-size: 0.95rem;
+    color: #666;
 }
 
 .handwriting-controls .close-btn:hover {
-    color: #ff6b6b;
-    background: #ffe0e0;
+    color: var(--accent-text);
+    background: #ffe6e8;
 }
 
 .handwriting-panel canvas {
@@ -903,8 +985,9 @@ footer a {
     border-radius: 8px;
     touch-action: none;
     cursor: crosshair;
-    width: 100%;
-    aspect-ratio: 1 / 1;
+    width: 196px;
+    height: 196px;
+    margin: 0 auto;
     display: block;
 }
 
@@ -918,8 +1001,7 @@ footer a {
 
 .pinyin-group {
     padding: 2px 0;
-    border-bottom: 1px dotted rgba(231, 76, 60, 0.2);
-    /* Subtle divider */
+    border-bottom: 1px dotted rgba(201, 64, 75, 0.25);
 }
 
 .pinyin-group:last-child {
@@ -949,7 +1031,7 @@ footer a {
 }
 
 .group-pinyin-header {
-    color: var(--accent-color);
+    color: var(--accent-text);
     font-weight: 600;
     font-size: 0.9rem;
     margin-bottom: 2px;
@@ -1095,7 +1177,7 @@ footer a {
 }
 
 .about-content a {
-    color: #e74c3c;
+    color: var(--accent-text);
     text-decoration: none;
 }
 
@@ -1119,7 +1201,8 @@ footer a {
     padding: 20px 40px 40px 40px;
     background: white;
     border-radius: 8px;
-    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+    border: 1px solid var(--card-border);
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.08);
 }
 
 .page-title {
@@ -1157,7 +1240,7 @@ textarea#analyzeInput {
 }
 
 textarea#analyzeInput:focus {
-    border-color: #e74c3c;
+    border-color: var(--accent-text);
     outline: none;
 }
 
@@ -1169,18 +1252,19 @@ textarea#analyzeInput:focus {
 }
 
 .analyze-btn {
-    background-color: #e74c3c;
+    background-color: var(--accent-btn);
     color: white;
     border: none;
     padding: 10px 25px;
     border-radius: 20px;
     font-size: 1rem;
+    font-weight: 600;
     cursor: pointer;
     transition: background-color 0.2s, transform 0.1s;
 }
 
 .analyze-btn:hover {
-    background-color: #c0392b;
+    background-color: var(--accent-btn-hover);
 }
 
 .analyze-btn:active {
@@ -1315,31 +1399,17 @@ textarea#analyzeInput:focus {
     }
 
     .handwriting-panel {
-        position: absolute !important;
-        top: calc(100% + 10px) !important;
-        right: 0 !important;
-        left: auto !important;
-        transform: none !important;
-        width: 100vw !important;
-        max-width: none !important;
-        box-shadow: 0 0 20px rgba(0, 0, 0, 0.2) !important;
-        margin-left: -2rem;
-        margin-right: -2rem;
-        border-radius: 0;
-        padding: 15px 2rem;
+        width: 100%;
+        left: 0;
+        right: 0;
+        padding: 12px;
+        border-radius: var(--border-radius);
     }
 
-    .handwriting-header {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .handwriting-candidates {
-        min-height: 60px;
-    }
-
-    .handwriting-controls {
-        justify-content: flex-end;
+    .mode-switch-dock {
+        right: 12px;
+        bottom: 12px;
+        padding: 4px 8px;
     }
 
     .result-summary {
