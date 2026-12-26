@@ -273,11 +273,16 @@
 				if (char && char.length === 1 && isChineseChar(char)) {
 					const isLarge = container.classList.contains('large');
 					const writerSize = isLarge ? 120 : 70;
+					const themeStyles = getComputedStyle(document.documentElement);
+					const strokeColor = themeStyles.getPropertyValue('--writer-stroke').trim() || '#555555';
+					const outlineColor = themeStyles.getPropertyValue('--writer-outline').trim() || '#dddddd';
 					const writer = HanziWriter.create(container, char, {
 						width: writerSize,
 						height: writerSize,
 						padding: 5,
 						showOutline: true,
+						strokeColor: strokeColor,
+						outlineColor: outlineColor,
 						strokeAnimationSpeed: 2,
 						delayBetweenStrokes: 100,
 						charDataLoader: function (ch, onComplete, onError) {
@@ -307,6 +312,17 @@
 					this.dataset.loaded = "true";
 					const isTraditional = toggle ? toggle.checked : (savedScript === 'trad');
 					regenerateStrokeOrder(this, isTraditional);
+				}
+			});
+		});
+
+		document.addEventListener('shumao:themechange', function () {
+			const isTraditional = toggle ? toggle.checked : (savedScript === 'trad');
+			details.forEach(detail => {
+				if (detail.open && detail.dataset.loaded) {
+					regenerateStrokeOrder(detail, isTraditional);
+				} else if (detail.dataset.loaded) {
+					detail.dataset.loaded = "";
 				}
 			});
 		});
