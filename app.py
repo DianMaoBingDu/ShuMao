@@ -210,6 +210,116 @@ def get_example_sentences(characters, limit=5):
 def about():
     return render_template('about.html')
 
+_LEADING_EN_MARKER_RE = re.compile(r'^(?:to|a|an|the)\s+')
+_PINYIN_SEP_RE = re.compile(r'[\s\'’·,]+')
+_EXPLICIT_PINYIN_SEP_RE = re.compile(r'[\s\'’]')
+
+_SKIP_DEF_PREFIXES = (
+    'cl:',
+    'variant of ',
+    'old variant of ',
+    'archaic variant of ',
+    'erhua variant of ',
+    'surname ',
+    'used in ',
+    'see ',
+    'also written ',
+    'also pr.',
+)
+
+MATCH_PRIORITY = {
+    'exact_hanzi': 0,
+    'exact_pinyin_toned': 0,
+    'exact_def': 0,
+    'exact_pinyin': 0,
+    'starts_with_hanzi': 1,
+    'starts_with_pinyin_toned': 1,
+    'starts_with_pinyin_syllable': 2,
+    'fts': 3,
+    'starts_with_pinyin_partial': 4,
+    'other': 5,
+}
+
+
+def normalize_pinyin_syllables(s):
+    """Normalize pinyin to a list of lowercase syllables without tone numbers (u:/ü -> v)."""
+    out = s.lower().replace('u:', 'v').replace('ü', 'v')
+    out = re.sub(r'[0-9]', '', out)
+    out = _PINYIN_SEP_RE.sub(' ', out).strip()
+    return out.split() if out else []
+
+
+def matches_syllable_boundary(row_pinyin, clean_query_no_tones, raw_query):
+    """Return True if clean_query_no_tones aligns with complete leading syllable(s) of row_pinyin."""
+    row_syllables = normalize_pinyin_syllables(row_pinyin or '')
+    if not row_syllables:
+        return False
+    if _EXPLICIT_PINYIN_SEP_RE.search(raw_query.strip()):
+        q_syllables = normalize_pinyin_syllables(raw_query)
+        return bool(q_syllables) and row_syllables[:len(q_syllables)] == q_syllables
+    acc = ''
+    for syl in row_syllables:
+        acc += syl
+        if acc == clean_query_no_tones:
+            return True
+        if len(acc) > len(clean_query_no_tones):
+            return False
+    return False
+
+
+def is_exact_english_def(definitions, query_lower):
+    """Return True if query_lower matches an English definition (ignoring parentheticals, 'to '/'a '/'an '/'the ', and short 'X or Y')."""
+    if not query_lower or not definitions:
+        return False
+    for raw_d in definitions.split('/'):
+        entry = raw_d.strip()
+        if not entry or entry.lower().startswith(_SKIP_DEF_PREFIXES):
+            continue
+        # Modern CC-CEDICT groups synonyms with ';' inside a single '/'-delimited sense
+        for sub_d in entry.split(';'):
+            d = sub_d.strip().lower()
+            if not d or d.startswith(_SKIP_DEF_PREFIXES):
+                continue
+            d_core = re.sub(r'\([^)]*\)', ' ', d)
+            d_core = ' '.join(d_core.split()).strip(' ,;:.')
+            if not d_core:
+                continue
+            if d_core == query_lower:
+                return True
+            if _LEADING_EN_MARKER_RE.sub('', d_core) == query_lower:
+                return True
+            if ' or ' in d_core:
+                alts = [p.strip() for p in d_core.split(' or ')]
+                if len(alts) == 2 and all(len(a.split()) <= 2 for a in alts):
+                    if query_lower in alts or any(_LEADING_EN_MARKER_RE.sub('', a) == query_lower for a in alts):
+                        return True
+    return False
+
+
+def _classify_exact_match(row, query, clean_query, clean_pinyin_no_tones, has_tones, has_sep):
+    if row['traditional'] == query or row['simplified'] == query:
+        return 'exact_hanzi'
+    if has_tones and row['pinyin_numbered'] == clean_query:
+        return 'exact_pinyin_toned'
+    if not has_tones and row['pinyin_clean'] == clean_pinyin_no_tones:
+        if not has_sep or matches_syllable_boundary(row['pinyin'], clean_pinyin_no_tones, query):
+            return 'exact_pinyin'
+        return 'starts_with_pinyin_partial'
+    return 'other'
+
+
+def _classify_starts_with_match(row, query, clean_query, clean_pinyin_no_tones, has_tones):
+    if row['traditional'].startswith(query) or row['simplified'].startswith(query):
+        return 'starts_with_hanzi'
+    if has_tones and row['pinyin_numbered'].startswith(clean_query):
+        return 'starts_with_pinyin_toned'
+    if not has_tones and row['pinyin_clean'].startswith(clean_pinyin_no_tones):
+        if matches_syllable_boundary(row['pinyin'], clean_pinyin_no_tones, query):
+            return 'starts_with_pinyin_syllable'
+        return 'starts_with_pinyin_partial'
+    return 'other'
+
+
 @app.route('/search')
 def search():
     query = request.args.get('q', '').strip()
@@ -219,6 +329,10 @@ def search():
     if not query:
         return render_template('index.html')
     
+    query_lower = query.lower()
+    has_cjk = any(is_cjk_char(ch) for ch in query)
+    has_sep = bool(_EXPLICIT_PINYIN_SEP_RE.search(query))
+
     # Check if query contains digits (tone numbers) or tone-marked pinyin vowels
     marked_numbered = tone_marked_to_numbered(query)
     has_tone_marks = any(ch.isdigit() for ch in marked_numbered) and not any(ch.isdigit() for ch in query)
@@ -233,16 +347,24 @@ def search():
     
     db = get_db()
     
-    all_results = []
-    seen_ids = set()
+    results_by_id = {}
 
-    def add_unique_results(new_rows, match_type='other'):
+    def add_unique_results(new_rows, match_type_fn):
         for row in new_rows:
-            if row['id'] not in seen_ids:
+            match_type = match_type_fn(row) if callable(match_type_fn) else match_type_fn
+            row_id = row['id']
+            if row_id not in results_by_id:
                 result = dict(row)
-                result['_match_type'] = match_type  # For scoring
-                all_results.append(result)
-                seen_ids.add(row['id'])
+                result['_match_type'] = match_type
+                results_by_id[row_id] = result
+            else:
+                existing = results_by_id[row_id]
+                if MATCH_PRIORITY.get(match_type, 5) < MATCH_PRIORITY.get(existing.get('_match_type', 'other'), 5):
+                    existing['_match_type'] = match_type
+                if 'fts_rank' in row.keys():
+                    new_rank = row['fts_rank']
+                    if 'fts_rank' not in existing or new_rank < existing['fts_rank']:
+                        existing['fts_rank'] = new_rank
 
     # 1. Exact matches (highest priority)
     if has_tones:
@@ -251,7 +373,10 @@ def search():
     else:
         exact_sql = 'SELECT * FROM dictionary WHERE traditional = ? OR simplified = ? OR pinyin_clean = ?'
         exact_rows = query_db(exact_sql, [query, query, clean_pinyin_no_tones])
-    add_unique_results(exact_rows, 'exact')
+    add_unique_results(
+        exact_rows,
+        lambda row: _classify_exact_match(row, query, clean_query, clean_pinyin_no_tones, has_tones, has_sep),
+    )
     
     # Helper for bound index queries (e.g., 'shi' -> 'shj')
     def get_upper_bound(s):
@@ -281,7 +406,10 @@ def search():
         query_upper = get_upper_bound(query)
         pinyin_upper = get_upper_bound(clean_pinyin_no_tones)
         start_rows = query_db(start_sql, [query, query_upper, query, query_upper, clean_pinyin_no_tones, pinyin_upper])
-    add_unique_results(start_rows, 'starts_with')
+    add_unique_results(
+        start_rows,
+        lambda row: _classify_starts_with_match(row, query, clean_query, clean_pinyin_no_tones, has_tones),
+    )
     
     # 3. English FTS (escape internal double quotes for valid FTS5 syntax)
     fts_sql = '''
@@ -292,13 +420,27 @@ def search():
         ORDER BY rank 
         LIMIT 500
     '''
+    fts_hsk_sql = '''
+        SELECT d.*, f.rank as fts_rank
+        FROM dictionary d
+        JOIN dictionary_fts f ON d.id = f.rowid
+        WHERE dictionary_fts MATCH ? AND d.hsk_level > 0
+        ORDER BY d.hsk_level, rank
+        LIMIT 200
+    '''
     escaped_query = query.replace('"', '""')
     fts_query = f'"{escaped_query}"'
     try:
         fts_rows = query_db(fts_sql, [fts_query])
         add_unique_results(fts_rows, 'fts')
+        # BM25 LIMIT 500 can drop common HSK words with long definitions (e.g. 和, 去, 是, 名字)
+        if not has_cjk and not has_tones:
+            fts_hsk_rows = query_db(fts_hsk_sql, [fts_query])
+            add_unique_results(fts_hsk_rows, 'fts')
     except Exception as e:
         print(f"FTS Error: {e}")
+
+    all_results = list(results_by_id.values())
     
     # Merging logic (sort primary/non-variant rows first so canonical traditional forms & definitions lead)
     def row_canonical_key(row):
@@ -338,31 +480,31 @@ def search():
             if l1 == 0: existing['hsk_level'] = l2
             elif l2 != 0: existing['hsk_level'] = min(l1, l2)
             
-            # Use the higher priority match type
-            priority_map = {'exact': 0, 'starts_with': 1, 'fts': 2, 'other': 3}
-            if priority_map[result.get('_match_type', 'other')] < priority_map[existing.get('_match_type', 'other')]:
+            # Use the higher priority match type and keep the best (lowest) FTS rank
+            if MATCH_PRIORITY.get(result.get('_match_type', 'other'), 5) < MATCH_PRIORITY.get(existing.get('_match_type', 'other'), 5):
                 existing['_match_type'] = result['_match_type']
-                if 'fts_rank' in result:
+            if 'fts_rank' in result:
+                if 'fts_rank' not in existing or result['fts_rank'] < existing['fts_rank']:
                     existing['fts_rank'] = result['fts_rank']
 
-    # Convert back to list and finalize merged fields
+    # Convert back to list, finalize merged fields, and promote exact English definition matches
     all_results = []
     for entry in merged_results.values():
         entry['traditional'] = " / ".join(entry['traditional_variants'])
         entry['definitions'] = "/".join(entry['definition_list'])
+        if (
+            not has_cjk
+            and not has_tones
+            and entry.get('_match_type') in ('fts', 'starts_with_pinyin_partial', 'starts_with_pinyin_syllable', 'other')
+            and is_exact_english_def(entry['definitions'], query_lower)
+        ):
+            entry['_match_type'] = 'exact_def'
         all_results.append(entry)
 
     # Score and sort results
     def score_result(result):
         match_type = result.get('_match_type', 'other')
-        
-        priority_map = {
-            'exact': 0,
-            'starts_with': 1,
-            'fts': 2,
-            'other': 3
-        }
-        priority = priority_map.get(match_type, 3)
+        priority = MATCH_PRIORITY.get(match_type, 5)
 
         # Deprioritize pure variant/surname/used-in entries behind primary meanings
         secondary_penalty = is_secondary_entry(result.get('definitions', ''))
@@ -376,20 +518,13 @@ def search():
         hsk_level = result.get('hsk_level', 0)
         hsk_score = hsk_level if hsk_level > 0 else 10
         
-        # FTS Rank (for English searches)
+        # FTS Rank (for English searches; negative BM25, lower = better)
         fts_rank = result.get('fts_rank', 0)
         
         # Length (shorter = better, prefer common words)
         length = len(result.get('simplified', ''))
         
-        # Bonus if the query exactly matches one of the definitions (split by /)
-        exact_def_bonus = 0
-        if match_type == 'fts':
-            defs = result.get('definitions', '').lower().split('/')
-            if query.lower() in [d.strip() for d in defs]:
-                exact_def_bonus = -10 # Big bonus for exact definition match
-        
-        return (priority, exact_def_bonus, secondary_penalty, hsk_score, data_score, fts_rank, length)
+        return (priority, secondary_penalty, hsk_score, data_score, fts_rank, length)
     
     all_results.sort(key=score_result)
     
