@@ -1,11 +1,26 @@
 {% extends "base.html" %}
 
+{% block head_assets %}
+<link rel="preload" href="{{ url_for('static', filename='hanzi_lookup_bg.wasm') }}" as="fetch"
+    type="application/wasm" crossorigin="anonymous">
+<script src="{{ url_for('static', filename='hanzi_lookup.js') }}" defer></script>
+<script src="{{ url_for('static', filename='handwriting.js') }}" defer></script>
+<script>
+    window.addEventListener('DOMContentLoaded', () => {
+        if (window.wasm_bindgen) {
+            window.hanziLookupReady = wasm_bindgen("{{ url_for('static', filename='hanzi_lookup_bg.wasm') }}")
+                .catch(console.error);
+        }
+    });
+</script>
+{% endblock %}
+
 {% block content %}
 <div class="homepage-wrapper">
     <header>
         <a href="/" class="logo-container">
             <img src="{{ url_for('static', filename='logo.png') }}" alt="ShuMao Logo" class="logo-img homepage-logo">
-            <h1 class="site-title">书猫 ShuMao</h1>
+            <h1 class="site-title"><span class="script-toggle" data-simp="书猫" data-trad="書貓">书猫</span> ShuMao</h1>
         </a>
     </header>
 
@@ -15,8 +30,9 @@
             <div class="search-input-wrapper">
                 <input type="text" name="q" id="searchInput" placeholder="Search with Pinyin, English, or Hanzi"
                     autofocus>
-                <button type="button" class="handwriting-toggle" id="hwToggle" title="Handwriting Recognition">
-                    <svg viewBox="0 0 24 24" width="24" height="24">
+                <button type="button" class="handwriting-toggle" id="hwToggle" title="Handwriting Recognition"
+                    aria-label="Handwriting Recognition" aria-expanded="false" aria-controls="handwritingPanel">
+                    <svg viewBox="0 0 24 24" width="22" height="22">
                         <path fill="currentColor"
                             d="M3,17.25V21h3.75L17.81,9.94l-3.75-3.75L3,17.25z M20.71,7.04c0.39-0.39,0.39-1.02,0-1.41l-2.34-2.34 c-0.39-0.39-1.02-0.39-1.41,0l-1.83,1.83l3.75,3.75L20.71,7.04z" />
                     </svg>
@@ -27,7 +43,7 @@
                         <div class="handwriting-controls">
                             <button type="button" class="undo-btn">Undo</button>
                             <button type="button" class="clear-btn">Clear</button>
-                            <button type="button" class="close-btn" title="Close">✕</button>
+                            <button type="button" class="close-btn" title="Close" aria-label="Close handwriting panel">✕</button>
                         </div>
                     </div>
                     <canvas id="hwCanvas" width="256" height="256"></canvas>
@@ -44,27 +60,13 @@
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {
-            const hwToggle = document.getElementById('hwToggle');
-            const hwPanel = document.getElementById('handwritingPanel');
-            const searchInput = document.getElementById('searchInput');
-
-            if (hwToggle && hwPanel) {
-                hwToggle.onclick = () => {
-                    hwPanel.style.display = hwPanel.style.display === 'none' ? 'block' : 'none';
-                };
-
-                const closeBtn = hwPanel.querySelector('.close-btn');
-                if (closeBtn) {
-                    closeBtn.onclick = () => {
-                        hwPanel.style.display = 'none';
-                    };
-                }
-
-                initHandwriting('handwritingPanel', 'searchInput');
+            const savedScript = localStorage.getItem('scriptPreference') || 'simp';
+            if (savedScript === 'trad') {
+                document.querySelectorAll('.script-toggle').forEach(el => el.textContent = el.dataset.trad);
+                document.title = '書貓 ShuMao';
             }
+            initHandwriting('handwritingPanel', 'searchInput', 'hwToggle');
         });
     </script>
-
-</div>
 </div>
 {% endblock %}

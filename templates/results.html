@@ -1,6 +1,22 @@
 {% extends "base.html" %}
 
-{% block title %}书猫 ShuMao{% endblock %}
+{% block title %}{% if query %}{{ query }} - {% endif %}书猫 ShuMao{% endblock %}
+
+{% block head_assets %}
+<link rel="preload" href="{{ url_for('static', filename='hanzi_lookup_bg.wasm') }}" as="fetch"
+	type="application/wasm" crossorigin="anonymous">
+<script src="{{ url_for('static', filename='hanzi-writer.min.js') }}" defer></script>
+<script src="{{ url_for('static', filename='hanzi_lookup.js') }}" defer></script>
+<script src="{{ url_for('static', filename='handwriting.js') }}" defer></script>
+<script>
+	window.addEventListener('DOMContentLoaded', () => {
+		if (window.wasm_bindgen) {
+			window.hanziLookupReady = wasm_bindgen("{{ url_for('static', filename='hanzi_lookup_bg.wasm') }}")
+				.catch(console.error);
+		}
+	});
+</script>
+{% endblock %}
 
 {% block content %}
 <header class="results-header">
@@ -12,7 +28,8 @@
 		<div class="search-input-wrapper">
 			<input type="text" name="q" id="searchInput" value="{{ query }}" placeholder="Search..."
 				class="results-search-input">
-			<button type="button" class="handwriting-toggle small" id="hwToggle" title="Handwriting Recognition">
+			<button type="button" class="handwriting-toggle small" id="hwToggle" title="Handwriting Recognition"
+				aria-label="Handwriting Recognition" aria-expanded="false" aria-controls="handwritingPanel">
 				<svg viewBox="0 0 24 24" width="18" height="18">
 					<path fill="currentColor"
 						d="M3,17.25V21h3.75L17.81,9.94l-3.75-3.75L3,17.25z M20.71,7.04c0.39-0.39,0.39-1.02,0-1.41l-2.34-2.34 c-0.39-0.39-1.02-0.39-1.41,0l-1.83,1.83l3.75,3.75L20.71,7.04z" />
@@ -24,12 +41,14 @@
 					<div class="handwriting-controls">
 						<button type="button" class="undo-btn">Undo</button>
 						<button type="button" class="clear-btn">Clear</button>
-						<button type="button" class="close-btn" title="Close">✕</button>
+						<button type="button" class="close-btn" title="Close" aria-label="Close handwriting panel">✕</button>
 					</div>
 				</div>
 				<canvas id="hwCanvas" width="256" height="256"></canvas>
 			</div>
 		</div>
+		<button type="submit" class="results-search-submit">Go</button>
+	</form>
 </header>
 
 <div class="results-container">
@@ -64,7 +83,7 @@
 				</div>
 				<div class="defs-preview">
 					{% set def_list = row['definitions'].split('/') %}
-					<span class="def-item">{{ def_list[0] }}{% if def_list|length > 1 %}...{% endif %}</span>
+					<span class="def-item">{{ def_list[0]|cedict_plain }}{% if def_list|length > 1 %}...{% endif %}</span>
 				</div>
 			</summary>
 
@@ -75,7 +94,7 @@
 						<ul class="full-defs">
 							{% for meaning in row['definitions'].split('/') %}
 							{% if meaning %}
-							<li class="def-line">{{ meaning }}</li>
+							<li class="def-line">{{ meaning|cedict_refs }}</li>
 							{% endif %}
 							{% endfor %}
 						</ul>
@@ -119,12 +138,12 @@
 										{% for group in char_row.grouped_entries %}
 										<div class="def-group">
 											{% set short_group_defs = group.definitions[:3] %}
-											{{ short_group_defs|join('; ') }}
+											{{ short_group_defs|join('; ')|cedict_refs }}
 										</div>
 										{% endfor %}
 									</div>
 									{% else %}
-									{{ char_row['short_definitions'] }}
+									{{ char_row['short_definitions']|cedict_refs }}
 									{% endif %}
 								</td>
 							</tr>
@@ -162,7 +181,7 @@
 	{% if total_pages > 1 %}
 	<div class="pagination">
 		{% if page > 1 %}
-		<a href="?q={{ query }}&page={{ page - 1 }}" class="page-button">← Previous</a>
+		<a href="?q={{ query|urlencode }}&page={{ page - 1 }}" class="page-button">← Previous</a>
 		{% else %}
 		<span class="page-button disabled">← Previous</span>
 		{% endif %}
@@ -170,14 +189,14 @@
 		{% for p in range(1, total_pages + 1) %}
 		{% if p == page %}
 		<span class="page-button current">{{ p }}</span>
-		{% elif p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %} <a href="?q={{ query }}&page={{ p }}"
+		{% elif p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %} <a href="?q={{ query|urlencode }}&page={{ p }}"
 			class="page-button">{{ p }}</a>
 			{% elif p == page - 3 or p == page + 3 %}
 			<span class="page-ellipsis">...</span>
 			{% endif %}
 			{% endfor %}
 
-			{% if page < total_pages %} <a href="?q={{ query }}&page={{ page + 1 }}" class="page-button">Next →</a>
+			{% if page < total_pages %} <a href="?q={{ query|urlencode }}&page={{ page + 1 }}" class="page-button">Next →</a>
 				{% else %}
 				<span class="page-button disabled">Next →</span>
 				{% endif %}
@@ -194,57 +213,54 @@
 
 <script>
 	document.addEventListener('DOMContentLoaded', function () {
-		const hwToggle = document.getElementById('hwToggle');
-		const hwPanel = document.getElementById('handwritingPanel');
-		const searchInput = document.getElementById('searchInput');
-
-		if (hwToggle && hwPanel) {
-			hwToggle.onclick = () => {
-				hwPanel.style.display = hwPanel.style.display === 'none' ? 'block' : 'none';
-			};
-
-			const closeBtn = hwPanel.querySelector('.close-btn');
-			if (closeBtn) {
-				closeBtn.onclick = () => {
-					hwPanel.style.display = 'none';
-				};
-			}
-
-			initHandwriting('handwritingPanel', 'searchInput');
-		}
+		initHandwriting('handwritingPanel', 'searchInput', 'hwToggle');
 
 		const toggle = document.getElementById('scriptToggle');
 		const toggleElements = document.querySelectorAll('.script-toggle');
 		const details = document.querySelectorAll('details.result-card');
+		const queryText = {{ query|tojson }};
 
-		// Load saved preference
+		// Load saved preference (applies to brand title even on 0-result pages)
 		const savedScript = localStorage.getItem('scriptPreference') || 'simp';
 		if (savedScript === 'trad') {
-			toggle.checked = true;
+			if (toggle) toggle.checked = true;
 			updateScript(true);
 		}
 
-		toggle.addEventListener('change', function () {
-			const isTraditional = this.checked;
-			updateScript(isTraditional);
-			localStorage.setItem('scriptPreference', isTraditional ? 'trad' : 'simp');
+		if (toggle) {
+			toggle.addEventListener('change', function () {
+				const isTraditional = this.checked;
+				updateScript(isTraditional);
+				localStorage.setItem('scriptPreference', isTraditional ? 'trad' : 'simp');
 
-			// Regenerate stroke order for any open cards
-			details.forEach(detail => {
-				if (detail.open && detail.dataset.loaded) {
-					regenerateStrokeOrder(detail, isTraditional);
-				} else if (detail.dataset.loaded) {
-					detail.dataset.loaded = "";
-				}
+				// Regenerate stroke order for any open cards
+				details.forEach(detail => {
+					if (detail.open && detail.dataset.loaded) {
+						regenerateStrokeOrder(detail, isTraditional);
+					} else if (detail.dataset.loaded) {
+						detail.dataset.loaded = "";
+					}
+				});
 			});
-		});
+		}
 
 		function updateScript(isTraditional) {
 			toggleElements.forEach(el => {
 				const text = isTraditional ? el.dataset.trad : el.dataset.simp;
 				el.textContent = text;
 			});
-			document.title = isTraditional ? '書貓 ShuMao' : '书猫 ShuMao';
+			const brand = isTraditional ? '書貓 ShuMao' : '书猫 ShuMao';
+			document.title = queryText ? `${queryText} - ${brand}` : brand;
+		}
+
+		function showFallbackGlyph(container, char, isLarge) {
+			container.innerHTML = '';
+			const span = document.createElement('span');
+			span.className = 'char-fallback-glyph' + (isLarge ? ' large' : '');
+			span.textContent = char;
+			span.title = 'Stroke order data not available for this character';
+			container.appendChild(span);
+			container.onclick = null;
 		}
 
 		function regenerateStrokeOrder(detail, isTraditional) {
@@ -264,15 +280,23 @@
 						showOutline: true,
 						strokeAnimationSpeed: 2,
 						delayBetweenStrokes: 100,
-						charDataLoader: function (char, onComplete) {
-							fetch("{{ url_for('static', filename='hanzi-writer-data') }}/" + char + ".json")
-								.then(res => res.json())
+						charDataLoader: function (ch, onComplete, onError) {
+							fetch("{{ url_for('static', filename='hanzi-writer-data') }}/" + encodeURIComponent(ch) + ".json")
+								.then(res => {
+									if (!res.ok) throw new Error('HTTP ' + res.status);
+									return res.json();
+								})
 								.then(onComplete)
-								.catch(console.error);
+								.catch(() => {
+									showFallbackGlyph(container, ch, isLarge);
+									if (typeof onError === 'function') onError();
+								});
 						}
 					});
 					container.onclick = () => writer.animateCharacter();
-					writer.showCharacter(); // Show immediately instead of animating
+					writer.showCharacter();
+				} else if (char) {
+					showFallbackGlyph(container, char, container.classList.contains('large'));
 				}
 			});
 		}
@@ -281,15 +305,14 @@
 			detail.addEventListener('toggle', function () {
 				if (this.open && !this.dataset.loaded) {
 					this.dataset.loaded = "true";
-					const isTraditional = toggle.checked;
+					const isTraditional = toggle ? toggle.checked : (savedScript === 'trad');
 					regenerateStrokeOrder(this, isTraditional);
 				}
 			});
 		});
 
 		function isChineseChar(str) {
-			const reg = /[\u4e00-\u9fa5]/;
-			return reg.test(str);
+			return /[\u3400-\u4dbf\u4e00-\u9fff]/.test(str);
 		}
 	});
 </script>

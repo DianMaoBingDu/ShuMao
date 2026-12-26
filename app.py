@@ -1,23 +1,49 @@
 from flask import Flask, render_template, request, g
+from markupsafe import Markup, escape
+from urllib.parse import quote
 import sqlite3
 import re
 import random
 import os
-import stanza
+import threading
+from convert import (
+    decode_pinyin,
+    is_cjk_char,
+    normalize_pinyin_clean,
+    normalize_pinyin_numbered,
+    tone_marked_to_numbered,
+)
 
 app = Flask(__name__)
-DATABASE = 'resources/dictionary.db'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATABASE = os.path.join(BASE_DIR, 'resources', 'dictionary.db')
 
-# Initialize Stanza locally
-stanza_model_dir = os.path.join(os.path.dirname(__file__), 'resources', 'stanza_resources')
-if not os.path.exists(stanza_model_dir):
-    os.makedirs(stanza_model_dir, exist_ok=True)
+# Lazy-load Stanza pipelines on first /analyze request so server startup is instant
+stanza_model_dir = os.path.join(BASE_DIR, 'resources', 'stanza_resources')
+_stanza_pipelines = {}
+_stanza_lock = threading.Lock()
 
-# Initialize global pipelines to keep them in memory
-print("Loading Stanza pipelines...")
-nlp_hans = stanza.Pipeline('zh-hans', model_dir=stanza_model_dir, processors='tokenize,pos', download_method=None)
-nlp_hant = stanza.Pipeline('zh-hant', model_dir=stanza_model_dir, processors='tokenize,pos', download_method=None)
-print("Stanza pipelines loaded!")
+
+def get_stanza_pipeline(model):
+    """Lazily import and load the requested Stanza pipeline ('zh-hans' or 'zh-hant')."""
+    lang = 'zh-hant' if model == 'hant' else 'zh-hans'
+    if lang in _stanza_pipelines:
+        return _stanza_pipelines[lang]
+    with _stanza_lock:
+        if lang in _stanza_pipelines:
+            return _stanza_pipelines[lang]
+        import stanza
+        os.makedirs(stanza_model_dir, exist_ok=True)
+        print(f"Loading Stanza pipeline ({lang})...")
+        pipeline = stanza.Pipeline(
+            lang,
+            model_dir=stanza_model_dir,
+            processors='tokenize,pos',
+            download_method=None,
+        )
+        _stanza_pipelines[lang] = pipeline
+        print(f"Stanza pipeline ({lang}) loaded!")
+        return pipeline
 
 def get_db():
     db = getattr(g, '_database', None)
@@ -42,17 +68,142 @@ def query_db(query, args=(), one=False):
 def index():
     return render_template('index.html')
 
+def is_variant_entry(definitions):
+    """Return True if all slash-separated definitions are variant/cross-reference pointers."""
+    defs = [d.strip().lower() for d in (definitions or '').split('/') if d.strip()]
+    if not defs:
+        return True
+    return all(
+        d.startswith(('variant of ', 'old variant of ', 'archaic variant of ', 'erhua variant of '))
+        for d in defs
+    )
+
+def is_secondary_entry(definitions):
+    """Return 0 for primary meanings, 1 for surname/bound-only/used-in entries, 2 for pure variants."""
+    if is_variant_entry(definitions):
+        return 2
+    defs = [d.strip().lower() for d in (definitions or '').split('/') if d.strip()]
+    if defs and all(d.startswith(('surname ', 'used in ')) for d in defs):
+        return 1
+    return 0
+
+
+# Matches CC-CEDICT cross-references like:
+#   隻|只[zhi1], 95後|95后[jiu3 wu3 hou4], B型超聲|B型超声[B xing2 chao1 sheng1], 道行[dao4 heng2]
+# or standalone numbered pinyin brackets like [pou1]
+_XREF_TOKEN = r'(?:[A-Za-z0-9]*[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af][A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]*)'
+_CEDICT_REF_RE = re.compile(
+    rf'(?:(?P<trad>{_XREF_TOKEN})\|(?P<simp>{_XREF_TOKEN})|(?P<single>{_XREF_TOKEN}))?\[(?P<pinyin>[^\]]+)\]'
+)
+_NUMBERED_PINYIN_RE = re.compile(r'^[A-Za-züÜ:,\s\'·0-9-]*[1-5][A-Za-züÜ:,\s\'·0-9-]*$')
+
+
+def _format_ref_pinyin(raw_pin):
+    if _NUMBERED_PINYIN_RE.match(raw_pin):
+        return decode_pinyin(raw_pin)
+    return raw_pin
+
+
+@app.template_filter('cedict_refs')
+def format_cedict_refs(text):
+    """Render CC-CEDICT inline references as safe clickable links with tone-marked pinyin."""
+    if not text:
+        return ''
+    parts = []
+    pos = 0
+    for m in _CEDICT_REF_RE.finditer(text):
+        start, end = m.span()
+        if start > pos:
+            chunk = str(escape(text[pos:start]))
+            chunk = chunk.replace('CL:', '<span class="xref-cl" title="Classifier / measure word">CL:</span>')
+            parts.append(chunk)
+
+        trad = m.group('trad')
+        simp = m.group('simp')
+        single = m.group('single')
+        raw_pin = m.group('pinyin')
+        pin = _format_ref_pinyin(raw_pin)
+
+        if trad and simp:
+            href = '/search?q=' + quote(simp, safe='')
+            if trad != simp:
+                hanzi_html = (
+                    f'<span class="xref-hanzi script-toggle" '
+                    f'data-simp="{escape(simp)}" data-trad="{escape(trad)}">{escape(simp)}</span>'
+                )
+            else:
+                hanzi_html = f'<span class="xref-hanzi">{escape(simp)}</span>'
+            parts.append(
+                f'<a href="{href}" class="xref-link" title="Look up {escape(simp)}">'
+                f'{hanzi_html} <span class="xref-pinyin">{escape(pin)}</span></a>'
+            )
+        elif single:
+            href = '/search?q=' + quote(single, safe='')
+            parts.append(
+                f'<a href="{href}" class="xref-link" title="Look up {escape(single)}">'
+                f'<span class="xref-hanzi">{escape(single)}</span> '
+                f'<span class="xref-pinyin">{escape(pin)}</span></a>'
+            )
+        else:
+            # Standalone pronunciation bracket like "also pr. [pou1]"
+            parts.append(f'<span class="xref-pinyin-inline">[{escape(pin)}]</span>')
+
+        pos = end
+
+    if pos < len(text):
+        chunk = str(escape(text[pos:]))
+        chunk = chunk.replace('CL:', '<span class="xref-cl" title="Classifier / measure word">CL:</span>')
+        parts.append(chunk)
+
+    return Markup(''.join(parts))
+
+
+@app.template_filter('cedict_plain')
+def format_cedict_plain(text):
+    """Format CC-CEDICT inline references as readable text with script-toggle spans (safe inside <summary>)."""
+    if not text:
+        return ''
+    parts = []
+    pos = 0
+    for m in _CEDICT_REF_RE.finditer(text):
+        start, end = m.span()
+        if start > pos:
+            parts.append(str(escape(text[pos:start])))
+        trad = m.group('trad')
+        simp = m.group('simp')
+        single = m.group('single')
+        pin = _format_ref_pinyin(m.group('pinyin'))
+        if trad and simp:
+            if trad != simp:
+                parts.append(
+                    f'<span class="script-toggle" data-simp="{escape(simp)}" data-trad="{escape(trad)}">'
+                    f'{escape(simp)}</span> {escape(pin)}'
+                )
+            else:
+                parts.append(f'{escape(simp)} {escape(pin)}')
+        elif single:
+            parts.append(f'{escape(single)} {escape(pin)}')
+        else:
+            parts.append(f'[{escape(pin)}]')
+        pos = end
+    if pos < len(text):
+        parts.append(str(escape(text[pos:])))
+    return Markup(''.join(parts))
+
 def get_example_sentences(characters, limit=5):
-    """Get example sentences containing the given characters."""
+    """Get example sentences containing the given characters, favoring concise sentences."""
     sql = '''SELECT chinese, english FROM sentences 
              WHERE chinese LIKE ? 
              LIMIT 50'''
     results = query_db(sql, [f"%{characters}%"])
     if not results:
         return []
-    
-    sample_size = min(limit, len(results))
-    return random.sample(results, sample_size)
+
+    # Sample randomly from the top learner-length candidates (closest to ~10 chars)
+    ranked = sorted(results, key=lambda r: abs(len(r['chinese']) - 10))
+    pool = ranked[:min(len(ranked), max(limit * 4, 12))]
+    sample_size = min(limit, len(pool))
+    return random.sample(pool, sample_size)
 
 
 @app.route('/about')
@@ -68,12 +219,17 @@ def search():
     if not query:
         return render_template('index.html')
     
-    # Check if query has digits (tone numbers)
-    has_tones = any(char.isdigit() for char in query)
-    
-    # Normalize query
-    clean_query = query.lower().replace(' ', '')
-    clean_pinyin_no_tones = re.sub(r'[0-9]', '', clean_query)
+    # Check if query contains digits (tone numbers) or tone-marked pinyin vowels
+    marked_numbered = tone_marked_to_numbered(query)
+    has_tone_marks = any(ch.isdigit() for ch in marked_numbered) and not any(ch.isdigit() for ch in query)
+    has_tones = any(char.isdigit() for char in query) or has_tone_marks
+
+    # Normalize query (maps u:/ü -> v, strips spaces/apostrophes)
+    if has_tone_marks:
+        clean_query = marked_numbered
+    else:
+        clean_query = normalize_pinyin_numbered(query)
+    clean_pinyin_no_tones = normalize_pinyin_clean(clean_query)
     
     db = get_db()
     
@@ -90,12 +246,6 @@ def search():
 
     # 1. Exact matches (highest priority)
     if has_tones:
-        exact_sql = '''
-            SELECT *, 1 as has_examples, 1 as has_stroke FROM dictionary 
-            WHERE traditional = ? OR simplified = ? OR pinyin_numbered = ?
-        '''
-        # Note: selecting *, columns will be overridden by the actual values in the table if they exist
-        # Since I added them to the table, I should just select *
         exact_sql = 'SELECT * FROM dictionary WHERE traditional = ? OR simplified = ? OR pinyin_numbered = ?'
         exact_rows = query_db(exact_sql, [query, query, clean_query])
     else:
@@ -133,7 +283,7 @@ def search():
         start_rows = query_db(start_sql, [query, query_upper, query, query_upper, clean_pinyin_no_tones, pinyin_upper])
     add_unique_results(start_rows, 'starts_with')
     
-    # 3. English FTS
+    # 3. English FTS (escape internal double quotes for valid FTS5 syntax)
     fts_sql = '''
         SELECT d.*, f.rank as fts_rank
         FROM dictionary d
@@ -142,14 +292,21 @@ def search():
         ORDER BY rank 
         LIMIT 500
     '''
-    fts_query = f'"{query}"'
+    escaped_query = query.replace('"', '""')
+    fts_query = f'"{escaped_query}"'
     try:
         fts_rows = query_db(fts_sql, [fts_query])
         add_unique_results(fts_rows, 'fts')
     except Exception as e:
         print(f"FTS Error: {e}")
     
-    # Merging logic
+    # Merging logic (sort primary/non-variant rows first so canonical traditional forms & definitions lead)
+    def row_canonical_key(row):
+        hsk = row.get('hsk_level', 0)
+        return (is_secondary_entry(row.get('definitions', '')), hsk if hsk > 0 else 10, row.get('id', 0))
+
+    all_results.sort(key=row_canonical_key)
+
     merged_results = {}
     for result in all_results:
         # Group by (simplified, pinyin_marks) case-insensitive
@@ -157,13 +314,13 @@ def search():
         
         if key not in merged_results:
             merged_results[key] = result
-            # Ensure these are lists/sets for combining
-            merged_results[key]['traditional_variants'] = {result['traditional']}
-            merged_results[key]['definition_list'] = result['definitions'].split('/')
+            merged_results[key]['traditional_variants'] = [result['traditional']]
+            merged_results[key]['definition_list'] = [d for d in result['definitions'].split('/') if d]
         else:
             existing = merged_results[key]
-            # Merge traditional variants
-            existing['traditional_variants'].add(result['traditional'])
+            # Merge traditional variants preserving canonical-first order
+            if result['traditional'] not in existing['traditional_variants']:
+                existing['traditional_variants'].append(result['traditional'])
             
             # Merge definitions
             new_defs = result['definitions'].split('/')
@@ -185,16 +342,13 @@ def search():
             priority_map = {'exact': 0, 'starts_with': 1, 'fts': 2, 'other': 3}
             if priority_map[result.get('_match_type', 'other')] < priority_map[existing.get('_match_type', 'other')]:
                 existing['_match_type'] = result['_match_type']
-                # If the better match type has a rank, use it
                 if 'fts_rank' in result:
                     existing['fts_rank'] = result['fts_rank']
 
     # Convert back to list and finalize merged fields
     all_results = []
     for entry in merged_results.values():
-        # Join traditional variants back into a string
-        entry['traditional'] = " / ".join(sorted(list(entry['traditional_variants'])))
-        # Join definitions back into the canonical format
+        entry['traditional'] = " / ".join(entry['traditional_variants'])
         entry['definitions'] = "/".join(entry['definition_list'])
         all_results.append(entry)
 
@@ -202,7 +356,6 @@ def search():
     def score_result(result):
         match_type = result.get('_match_type', 'other')
         
-        # Priority (lower = better)
         priority_map = {
             'exact': 0,
             'starts_with': 1,
@@ -210,14 +363,16 @@ def search():
             'other': 3
         }
         priority = priority_map.get(match_type, 3)
+
+        # Deprioritize pure variant/surname/used-in entries behind primary meanings
+        secondary_penalty = is_secondary_entry(result.get('definitions', ''))
         
         # Data Quality Bonus (lower = better)
         data_score = 0
         if not result.get('has_examples'): data_score += 2
         if not result.get('has_stroke'): data_score += 5 # No stroke data is a big penalty
         
-        # HSK Score (lower = better)
-        # HSK levels 1-7 (7 is 7-9). If not in HSK, give level 10 as penalty
+        # HSK Score (lower = better; levels 1-7 where 7 is 7-9)
         hsk_level = result.get('hsk_level', 0)
         hsk_score = hsk_level if hsk_level > 0 else 10
         
@@ -234,7 +389,7 @@ def search():
             if query.lower() in [d.strip() for d in defs]:
                 exact_def_bonus = -10 # Big bonus for exact definition match
         
-        return (priority, exact_def_bonus, hsk_score, data_score, fts_rank, length)
+        return (priority, exact_def_bonus, secondary_penalty, hsk_score, data_score, fts_rank, length)
     
     all_results.sort(key=score_result)
     
@@ -276,69 +431,85 @@ def search():
             # We want to breakdown both simplified and traditional if they differ
             # But the breakdown is usually per character slot
             # So we iterate through the simplified characters
+            primary_trad = result.get('traditional_variants', [result.get('traditional', '')])[0]
             for i, char in enumerate(char_to_search):
                 if char in char_cache:
-                    result['character_breakdown'].append(char_cache[char])
+                    entry_copy = char_cache[char]
                 else:
-                    # Fetch ALL definitions for this specific character from pre-fetched data
                     char_rows = prefetched_chars.get(char, [])
-                    
                     if char_rows:
-                        # Aggregate data from multiple entries (homographs) and GROUP BY PINYIN
-                        groups = {} # pinyin -> {'definitions': [], 'traditional': set()}
-                        
-                        # Use the first row as the base template
-                        char_info = dict(char_rows[0])
-                        
-                        for row in char_rows:
-                            pinyin = row['pinyin_marks']
-                            if not pinyin: pinyin = "Unknown"
-                            
+                        # Sort so non-variant, HSK-tagged primary entries come first (e.g. 歡 before 懽)
+                        sorted_char_rows = sorted(
+                            char_rows,
+                            key=lambda r: (
+                                is_secondary_entry(r['definitions']),
+                                r['hsk_level'] if r['hsk_level'] > 0 else 10,
+                                r['id'],
+                            ),
+                        )
+
+                        groups = {}  # pinyin -> {'definitions': [], 'traditional': [], 'secondary': int, 'hsk': int}
+                        char_info = dict(sorted_char_rows[0])
+
+                        for row in sorted_char_rows:
+                            pinyin = row['pinyin_marks'] or "Unknown"
+                            sec = is_secondary_entry(row['definitions'])
+                            hsk = row['hsk_level'] if row['hsk_level'] > 0 else 10
+
                             if pinyin not in groups:
-                                groups[pinyin] = {'definitions': [], 'traditional': set()}
-                            
-                            # Definitions
-                            defs = row['definitions'].split('/')
-                            for d in defs:
+                                groups[pinyin] = {'definitions': [], 'traditional': [], 'secondary': sec, 'hsk': hsk}
+                            else:
+                                groups[pinyin]['secondary'] = min(groups[pinyin]['secondary'], sec)
+                                groups[pinyin]['hsk'] = min(groups[pinyin]['hsk'], hsk)
+
+                            for d in row['definitions'].split('/'):
                                 if d and d not in groups[pinyin]['definitions']:
                                     groups[pinyin]['definitions'].append(d)
-                                    
-                            # Traditional
-                            groups[pinyin]['traditional'].add(row['traditional'])
-                        
-                        # Convert groups to list for template
+
+                            if row['traditional'] not in groups[pinyin]['traditional']:
+                                groups[pinyin]['traditional'].append(row['traditional'])
+
                         grouped_entries = []
                         for pin, data in groups.items():
                             grouped_entries.append({
                                 'pinyin': pin,
                                 'definitions': data['definitions'],
-                                'traditional': sorted(list(data['traditional']))
+                                'traditional': data['traditional'],
+                                '_order': (data['secondary'], data['hsk'], pin),
                             })
-                        
-                        # Sort by pinyin
-                        grouped_entries.sort(key=lambda x: x['pinyin'])
-                        
+
+                        grouped_entries.sort(key=lambda x: x.pop('_order'))
+
                         char_info['grouped_entries'] = grouped_entries
-                        
-                        # Legacy fields for backward compatibility / fallback
                         char_info['pinyin_marks'] = " / ".join([g['pinyin'] for g in grouped_entries])
                         all_defs = [d for g in grouped_entries for d in g['definitions']]
                         char_info['short_definitions'] = "/".join(all_defs[:4])
-                        
-                        char_cache[char] = char_info
-                        result['character_breakdown'].append(char_info)
-                    else:
-                        # Fallback for characters not found as single entries
-                        result['character_breakdown'].append({
-                            'simplified': char, 
-                            'traditional': char, 
-                            'pinyin_marks': '', 
-                            'definitions': 'N/A',
-                            'short_definitions': 'N/A'
-                        })
 
-        # Remove internal scoring field
+                        char_cache[char] = char_info
+                        entry_copy = char_info
+                    else:
+                        entry_copy = None
+                        char_cache[char] = None
+
+                if entry_copy is not None:
+                    # Prefer the parent word's own traditional character at this slot (e.g. 發 in 發現 vs 髮 in 頭髮)
+                    if len(primary_trad) == len(char_to_search) and primary_trad[i] != entry_copy['traditional']:
+                        entry_copy = dict(entry_copy)
+                        entry_copy['traditional'] = primary_trad[i]
+                    result['character_breakdown'].append(entry_copy)
+                else:
+                    result['character_breakdown'].append({
+                        'simplified': char,
+                        'traditional': primary_trad[i] if len(primary_trad) == len(char_to_search) else char,
+                        'pinyin_marks': '',
+                        'definitions': 'N/A',
+                        'short_definitions': 'N/A'
+                    })
+
+        # Remove internal scoring/merge fields
         result.pop('_match_type', None)
+        result.pop('traditional_variants', None)
+        result.pop('definition_list', None)
     
     return render_template('results.html', 
                          query=query,
@@ -369,103 +540,219 @@ POS_MAPPING = {
     'Space': 'Space'
 }
 
+MAX_ANALYZE_CHARS = 1000
+COMMON_PARTICLES = frozenset('的地得了着过過吗嗎呢吧啊呀嘛啦')
+COMMON_PRONOUNS = frozenset(('我', '你', '妳', '他', '她', '它', '牠', '我们', '我們', '你们', '你們', '他们', '他們', '她们', '她們', '这', '這', '那'))
+
+
+def fetch_dict_entries_batch(words):
+    """Fetch dictionary rows for a collection of words in a single batched query."""
+    unique = [w for w in dict.fromkeys(words) if w]
+    if not unique:
+        return {}
+    mapping = {}
+    # Chunk to stay well under SQLite's bind parameter limit
+    chunk_size = 400
+    for start in range(0, len(unique), chunk_size):
+        chunk = unique[start:start + chunk_size]
+        placeholders = ','.join(['?'] * len(chunk))
+        rows = query_db(
+            f'SELECT * FROM dictionary WHERE simplified IN ({placeholders}) OR traditional IN ({placeholders})',
+            chunk + chunk,
+        )
+        for row in rows:
+            for key in (row['simplified'], row['traditional']):
+                if key in chunk:
+                    mapping.setdefault(key, []).append(row)
+    return mapping
+
+
+def split_oov_token(token, dict_map):
+    """Split a merged out-of-vocabulary multi-char CJK token via greedy longest dictionary match."""
+    parts = []
+    i = 0
+    n = len(token)
+    while i < n:
+        matched = None
+        for end in range(n, i, -1):
+            sub = token[i:end]
+            if sub in dict_map:
+                matched = sub
+                break
+        if matched:
+            parts.append(matched)
+            i += len(matched)
+        else:
+            parts.append(token[i])
+            i += 1
+    return parts
+
+
+def build_segment_data(word, flag, rows):
+    human_pos = POS_MAPPING.get(flag, flag)
+    segment_data = {
+        'word': word,
+        'pos': flag,
+        'human_pos': human_pos,
+        'pinyin': '',
+        'definitions': '',
+        'hsk_level': 0,
+        'grouped_entries': [],
+        'has_dict': bool(rows),
+    }
+    if not rows:
+        return segment_data
+
+    # Deduplicate rows by id and sort canonically so primary/HSK readings come first
+    seen_ids = set()
+    unique_rows = []
+    for row in rows:
+        if row['id'] not in seen_ids:
+            seen_ids.add(row['id'])
+            unique_rows.append(row)
+    unique_rows.sort(
+        key=lambda r: (
+            is_secondary_entry(r['definitions']),
+            r['hsk_level'] if r['hsk_level'] > 0 else 10,
+            r['id'],
+        )
+    )
+
+    groups = {}
+    min_hsk = 100
+    for row in unique_rows:
+        pinyin = row['pinyin_marks'] or "Unknown"
+        sec = is_secondary_entry(row['definitions'])
+        hsk = row['hsk_level'] if row['hsk_level'] > 0 else 10
+        if pinyin not in groups:
+            groups[pinyin] = {'definitions': [], 'secondary': sec, 'hsk': hsk}
+        else:
+            groups[pinyin]['secondary'] = min(groups[pinyin]['secondary'], sec)
+            groups[pinyin]['hsk'] = min(groups[pinyin]['hsk'], hsk)
+
+        for d in row['definitions'].split('/'):
+            if d and d not in groups[pinyin]['definitions']:
+                groups[pinyin]['definitions'].append(d)
+
+        if 0 < row['hsk_level'] < min_hsk:
+            min_hsk = row['hsk_level']
+
+    grouped_entries = [
+        {'pinyin': pin, 'definitions': data['definitions'], '_order': (data['secondary'], data['hsk'], pin)}
+        for pin, data in groups.items()
+    ]
+    grouped_entries.sort(key=lambda x: x.pop('_order'))
+
+    segment_data['grouped_entries'] = grouped_entries
+    segment_data['pinyin'] = " / ".join(g['pinyin'] for g in grouped_entries)
+    segment_data['definitions'] = "/".join(d for g in grouped_entries for d in g['definitions'])
+    segment_data['hsk_level'] = min_hsk if min_hsk != 100 else 0
+    return segment_data
+
+
 @app.route('/analyze')
 def analyze():
-    
-    # Check if 'text' parameter exists in the URL
     if 'text' in request.args:
         text = request.args.get('text', '').strip()
         model = request.args.get('model', 'hans').strip()
-        # If text is empty (user submitted empty form), use default
+        if model not in ('hans', 'hant'):
+            model = 'hans'
         if not text:
-            text = "我喜欢可爱的猫"
+            text = "我喜欢可爱的猫" if model == 'hans' else "我喜歡可愛的貓"
+        truncated = len(text) > MAX_ANALYZE_CHARS
+        if truncated:
+            text = text[:MAX_ANALYZE_CHARS]
+        explicit_model = 'model' in request.args
     else:
-        # Initial page load without query param
         text = ""
         model = "hans"
-    
-    if not text:
-        return render_template('analyze.html', analyzed_segments=[], model=model)
-    
-    # Process text with Stanza using correct model
-    if model == 'hant':
-        doc = nlp_hant(text)
-    else:
-        doc = nlp_hans(text)
-    
-    analyzed_segments = []
-    
-    db = get_db()
-    
-    for sentence in doc.sentences:
-        for word_obj in sentence.words:
-            word = word_obj.text
-            flag = word_obj.upos  # Universal POS tag
-            # Get human readable POS tag
-            human_pos = POS_MAPPING.get(flag, flag)
+        truncated = False
+        explicit_model = False
 
-            # Skip purely whitespace segments if you want, or keep them for formatting
-            if not word.strip():
-                analyzed_segments.append({
-                    'word': word,
-                    'pos': 'Space',
-                    'definitions': None
-                })
-                continue
-                
-            # Query dictionary for this word
-            # We fetch ALL matches to handle homographs
-            rows = query_db('SELECT * FROM dictionary WHERE simplified = ? OR traditional = ?', [word, word])
-            
-            segment_data = {
+    if not text:
+        return render_template(
+            'analyze.html',
+            text="",
+            analyzed_segments=[],
+            model=model,
+            explicit_model=explicit_model,
+            analysis_error=None,
+            truncated=False,
+        )
+
+    try:
+        nlp = get_stanza_pipeline(model)
+        doc = nlp(text)
+    except Exception as e:
+        return render_template(
+            'analyze.html',
+            text=text,
+            analyzed_segments=[],
+            model=model,
+            explicit_model=explicit_model,
+            analysis_error=f"Sentence analysis models could not be loaded: {e}",
+            truncated=truncated,
+        )
+
+    raw_tokens = [
+        (word_obj.text, word_obj.upos)
+        for sentence in doc.sentences
+        for word_obj in sentence.words
+    ]
+
+    # 1. Batch lookup all tokens emitted by Stanza
+    non_space_words = [w for w, _ in raw_tokens if w.strip()]
+    dict_map = fetch_dict_entries_batch(non_space_words)
+
+    # 2. Collect substrings of any OOV multi-character CJK tokens (e.g. Stanza merging 的猫)
+    oov_candidates = set()
+    for word, _ in raw_tokens:
+        if len(word) >= 2 and word not in dict_map and all(is_cjk_char(ch) for ch in word):
+            n = len(word)
+            for i in range(n):
+                for j in range(i + 1, n + 1):
+                    sub = word[i:j]
+                    if sub not in dict_map:
+                        oov_candidates.add(sub)
+    if oov_candidates:
+        dict_map.update(fetch_dict_entries_batch(oov_candidates))
+
+    # 3. Build segments (splitting OOV multi-char tokens only when every part resolves)
+    analyzed_segments = []
+    for word, flag in raw_tokens:
+        if not word.strip():
+            analyzed_segments.append({
                 'word': word,
-                'pos': flag,
-                'human_pos': human_pos,
-                'pinyin': '',
-                'definitions': '',
-                'hsk_level': 0
-            }
-            
-            if rows:
-                groups = {}
-                min_hsk = 100 
-                
-                for row in rows:
-                    pinyin = row['pinyin_marks']
-                    if not pinyin: pinyin = "Unknown"
-                    
-                    if pinyin not in groups:
-                        groups[pinyin] = {'definitions': []}
-                    
-                    defs = row['definitions'].split('/')
-                    for d in defs:
-                        if d and d not in groups[pinyin]['definitions']:
-                            groups[pinyin]['definitions'].append(d)
-                    
-                    hsk = row['hsk_level']
-                    if hsk > 0 and hsk < min_hsk:
-                        min_hsk = hsk
-                
-                # Convert to sorted list
-                grouped_entries = []
-                for pin, data in groups.items():
-                    grouped_entries.append({
-                        'pinyin': pin,
-                        'definitions': data['definitions']
-                    })
-                grouped_entries.sort(key=lambda x: x['pinyin'])
-                
-                segment_data['grouped_entries'] = grouped_entries
-                
-                # Backwards compatibility
-                segment_data['pinyin'] = " / ".join([g['pinyin'] for g in grouped_entries])
-                all_defs = [d for g in grouped_entries for d in g['definitions']]
-                segment_data['definitions'] = "/".join(all_defs)
-                segment_data['hsk_level'] = min_hsk if min_hsk != 100 else 0
-            else:
-                # Fallback: maybe it's punctuation or a name not in dict
-                pass
-                
-            analyzed_segments.append(segment_data)
-        
-    return render_template('analyze.html', text=text, analyzed_segments=analyzed_segments, model=model)
+                'pos': 'Space',
+                'definitions': None,
+            })
+            continue
+
+        if len(word) >= 2 and word not in dict_map and all(is_cjk_char(ch) for ch in word):
+            parts = split_oov_token(word, dict_map)
+            if len(parts) > 1 and any(p in dict_map for p in parts):
+                for part in parts:
+                    if part in COMMON_PARTICLES:
+                        part_flag = 'PART'
+                    elif part in COMMON_PRONOUNS:
+                        part_flag = 'PRON'
+                    else:
+                        part_flag = flag
+                    analyzed_segments.append(build_segment_data(part, part_flag, dict_map.get(part, [])))
+                continue
+
+        analyzed_segments.append(build_segment_data(word, flag, dict_map.get(word, [])))
+
+    return render_template(
+        'analyze.html',
+        text=text,
+        analyzed_segments=analyzed_segments,
+        model=model,
+        explicit_model=explicit_model,
+        analysis_error=None,
+        truncated=truncated,
+    )
+
+
+if __name__ == '__main__':
+    app.run(debug=False)

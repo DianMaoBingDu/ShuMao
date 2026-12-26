@@ -6,7 +6,7 @@
 <header class="results-header">
 	<a href="/" class="logo-container">
 		<img src="{{ url_for('static', filename='logo.png') }}" alt="ShuMao Logo" class="logo-img">
-		<h1 class="site-title">书猫 ShuMao</h1>
+		<span class="site-title"><span class="script-toggle" data-simp="书猫" data-trad="書貓">{{ '書貓' if model=='hant' else '书猫' }}</span> ShuMao</span>
 	</a>
 </header>
 
@@ -15,7 +15,7 @@
 	<p class="page-subtitle">Break down Chinese sentences into words</p>
 
 	<form action="/analyze" method="get" class="analyze-form">
-		<textarea name="text" id="analyzeInput" rows="4" placeholder="我喜欢可爱的猫">{{ text }}</textarea>
+		<textarea name="text" id="analyzeInput" rows="4" placeholder="{{ '我喜歡可愛的貓' if model=='hant' else '我喜欢可爱的猫' }}">{{ text }}</textarea>
 		<div class="analyze-footer">
 			<div class="script-switch">
 				<label class="switch-label">
@@ -30,19 +30,13 @@
 		</div>
 	</form>
 
-	<script>
-		document.addEventListener('DOMContentLoaded', function () {
-			const textarea = document.getElementById('analyzeInput');
-			const form = document.querySelector('.analyze-form');
+	{% if analysis_error %}
+	<div class="analyze-notice analyze-error" role="alert">{{ analysis_error }}</div>
+	{% endif %}
 
-			textarea.addEventListener('keydown', function (e) {
-				if (e.key === 'Enter' && !e.shiftKey) {
-					e.preventDefault();
-					form.submit();
-				}
-			});
-		});
-	</script>
+	{% if truncated %}
+	<div class="analyze-notice">Input was trimmed to the first 1,000 characters for analysis.</div>
+	{% endif %}
 
 	{% if analyzed_segments %}
 	<div class="analysis-results">
@@ -58,20 +52,26 @@
 				<div class="segment-popup">
 					<div class="popup-header">
 						<span class="popup-word">{{ segment.word }}</span>
-						<span class="popup-pinyin">{{ segment.pinyin }}</span>
+						{% if segment.grouped_entries|length == 1 %}
+						<span class="popup-pinyin">{{ segment.grouped_entries[0].pinyin }}</span>
+						{% endif %}
 					</div>
-					<div class="popup-pos">Tag: {{ segment.human_pos }} ({{ segment.pos }})</div>
-					{% if segment.hsk_level > 0 %}
-					<div class="popup-hsk">HSK {{ '7-9' if segment.hsk_level == 7 else segment.hsk_level }}</div>
-					{% endif %}
+					<div class="popup-meta">
+						<span class="popup-pos">{{ segment.human_pos }} ({{ segment.pos }})</span>
+						{% if segment.hsk_level > 0 %}
+						<span class="popup-hsk">HSK {{ '7-9' if segment.hsk_level == 7 else segment.hsk_level }}</span>
+						{% endif %}
+					</div>
 					<div class="popup-defs">
 						{% if segment.grouped_entries %}
 						{% for group in segment.grouped_entries %}
 						<div class="def-group-block">
+							{% if segment.grouped_entries|length > 1 %}
 							<div class="group-pinyin-header">{{ group.pinyin }}</div>
+							{% endif %}
 							<ul>
 								{% for def in group.definitions %}
-								<li>{{ def }}</li>
+								<li>{{ def|cedict_refs }}</li>
 								{% endfor %}
 							</ul>
 						</div>
@@ -79,13 +79,16 @@
 						{% elif segment.definitions %}
 						<ul>
 							{% for def in segment.definitions.split('/') %}
-							{% if def %}<li>{{ def }}</li>{% endif %}
+							{% if def %}<li>{{ def|cedict_refs }}</li>{% endif %}
 							{% endfor %}
 						</ul>
 						{% else %}
 						<span class="no-defs">No dictionary entry found.</span>
 						{% endif %}
 					</div>
+					{% if segment.has_dict %}
+					<a href="/search?q={{ segment.word|urlencode }}" class="popup-lookup-link">Look up word →</a>
+					{% endif %}
 				</div>
 			</div>
 			{% endif %}
@@ -94,4 +97,75 @@
 	</div>
 	{% endif %}
 </div>
+
+<script>
+	document.addEventListener('DOMContentLoaded', function () {
+		const textarea = document.getElementById('analyzeInput');
+		const form = document.querySelector('.analyze-form');
+		const toggle = document.getElementById('scriptToggle');
+		const brandToggle = document.querySelector('.script-toggle');
+		const explicitModel = {{ 'true' if explicit_model else 'false' }};
+		const hasText = {{ 'true' if text else 'false' }};
+
+		function syncScriptUI(isTrad) {
+			if (brandToggle) {
+				brandToggle.textContent = isTrad ? brandToggle.dataset.trad : brandToggle.dataset.simp;
+			}
+			if (textarea) {
+				textarea.placeholder = isTrad ? '我喜歡可愛的貓' : '我喜欢可爱的猫';
+			}
+			document.title = isTrad ? 'Sentence Analysis - 書貓 ShuMao' : 'Sentence Analysis - 书猫 ShuMao';
+		}
+
+		if (toggle) {
+			// Sync from saved preference when opening /analyze without an explicit model param
+			if (!explicitModel && !hasText) {
+				const saved = localStorage.getItem('scriptPreference') || 'simp';
+				toggle.checked = (saved === 'trad');
+			}
+			syncScriptUI(toggle.checked);
+			toggle.addEventListener('change', function () {
+				localStorage.setItem('scriptPreference', this.checked ? 'trad' : 'simp');
+				syncScriptUI(this.checked);
+			});
+		}
+
+		if (textarea && form) {
+			textarea.addEventListener('keydown', function (e) {
+				if (e.key === 'Enter' && !e.shiftKey) {
+					e.preventDefault();
+					form.submit();
+				}
+			});
+		}
+
+		// Clamp word popups inside the viewport horizontally and flip below if too close to top
+		function positionPopup(wrapper) {
+			const popup = wrapper.querySelector('.segment-popup');
+			if (!popup) return;
+			popup.style.setProperty('--popup-shift', '0px');
+			popup.classList.remove('popup-below');
+
+			const margin = 12;
+			const rect = popup.getBoundingClientRect();
+			let shift = 0;
+			if (rect.left < margin) {
+				shift = margin - rect.left;
+			} else if (rect.right > window.innerWidth - margin) {
+				shift = (window.innerWidth - margin) - rect.right;
+			}
+			if (shift !== 0) {
+				popup.style.setProperty('--popup-shift', `${shift}px`);
+			}
+			if (rect.top < margin) {
+				popup.classList.add('popup-below');
+			}
+		}
+
+		document.querySelectorAll('.segment-wrapper').forEach(wrapper => {
+			wrapper.addEventListener('mouseenter', () => positionPopup(wrapper));
+			wrapper.addEventListener('focusin', () => positionPopup(wrapper));
+		});
+	});
+</script>
 {% endblock %}
