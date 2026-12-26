@@ -850,42 +850,65 @@ footer a {
     overflow: hidden;
 }
 
-.floundering-catboy {
+.catboy-fall {
     position: absolute;
-    top: -100px;
-    opacity: 0.3;
-    animation-name: flounder;
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
+    top: -80px;
+    will-change: transform;
+    animation: catboy-fall 22s linear infinite;
+}
+
+.floundering-catboy {
+    display: block;
+    opacity: 0.28;
+    will-change: transform;
+    animation-name: catboy-sway, catboy-spin;
+    animation-timing-function: ease-in-out, linear;
+    animation-iteration-count: infinite, infinite;
+    animation-composition: add;
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .catboy-fall,
     .floundering-catboy {
         animation: none;
-        top: auto;
-        opacity: 0.15;
+    }
+
+    .catboy-fall {
+        top: var(--rest-top, 10vh);
+    }
+
+    .floundering-catboy {
+        opacity: 0.16;
     }
 }
 
-@keyframes flounder {
+@keyframes catboy-fall {
     0% {
-        transform: translateY(-100px) rotate(0deg) translateX(0);
-    }
-
-    25% {
-        transform: translateY(25vh) rotate(90deg) translateX(20px);
-    }
-
-    50% {
-        transform: translateY(50vh) rotate(180deg) translateX(-20px);
-    }
-
-    75% {
-        transform: translateY(75vh) rotate(270deg) translateX(20px);
+        transform: translate3d(0, 0, 0);
     }
 
     100% {
-        transform: translateY(110vh) rotate(360deg) translateX(0);
+        transform: translate3d(0, calc(100vh + 160px), 0);
+    }
+}
+
+@keyframes catboy-sway {
+    from {
+        transform: translate3d(calc(var(--sway, 14px) * -1), 0, 0);
+    }
+
+    to {
+        transform: translate3d(var(--sway, 14px), 0, 0);
+    }
+}
+
+@keyframes catboy-spin {
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(360deg);
     }
 }
 

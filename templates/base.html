@@ -47,23 +47,47 @@
                 if (catboysSpawned || !container) return;
                 catboysSpawned = true;
                 const numCatboys = 15;
+                const fallDuration = 22; // Uniform speed prevents overtaking and bunching
+
+                // Shuffle vertical phase slots so adjacent horizontal lanes are staggered organically
+                const phases = Array.from({ length: numCatboys }, (_, i) => i);
+                for (let i = phases.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [phases[i], phases[j]] = [phases[j], phases[i]];
+                }
+
                 for (let i = 0; i < numCatboys; i++) {
+                    const laneWidth = 92 / numCatboys; // keep away from extreme viewport edges
+                    const left = 2 + laneWidth * i + (Math.random() * 0.6 + 0.2) * laneWidth;
+                    const phaseFraction = (phases[i] + (Math.random() * 0.25 - 0.125)) / numCatboys;
+                    const normalizedPhase = ((phaseFraction % 1) + 1) % 1;
+                    const delay = -(normalizedPhase * fallDuration);
+
+                    const size = 38 + (i % 3) * 8 + Math.random() * 6; // Gentle size variation (38-60px)
+                    const swayDuration = 5 + Math.random() * 3;
+                    const swayAmplitude = 10 + Math.random() * 8;
+                    const spinDuration = 18 + Math.random() * 8;
+                    const spinDirection = i % 2 === 0 ? 'normal' : 'reverse';
+
+                    const fallWrap = document.createElement('div');
+                    fallWrap.classList.add('catboy-fall');
+                    fallWrap.style.left = `${left.toFixed(2)}vw`;
+                    fallWrap.style.setProperty('--rest-top', `${(normalizedPhase * 92).toFixed(1)}vh`);
+                    fallWrap.style.animationDuration = `${fallDuration}s`;
+                    fallWrap.style.animationDelay = `${delay.toFixed(2)}s`;
+
                     const img = document.createElement('img');
                     img.src = catboySrc;
                     img.alt = '';
                     img.classList.add('floundering-catboy');
+                    img.style.width = `${size.toFixed(0)}px`;
+                    img.style.setProperty('--sway', `${swayAmplitude.toFixed(1)}px`);
+                    img.style.animationDuration = `${swayDuration.toFixed(2)}s, ${spinDuration.toFixed(2)}s`;
+                    img.style.animationDirection = `alternate, ${spinDirection}`;
+                    img.style.animationDelay = `${(-Math.random() * swayDuration).toFixed(2)}s, ${(-Math.random() * spinDuration).toFixed(2)}s`;
 
-                    const size = 30 + Math.random() * 50;
-                    const left = Math.random() * 100;
-                    const duration = 10 + Math.random() * 20;
-                    const delay = Math.random() * -20;
-
-                    img.style.width = `${size}px`;
-                    img.style.left = `${left}vw`;
-                    img.style.animationDuration = `${duration}s`;
-                    img.style.animationDelay = `${delay}s`;
-
-                    container.appendChild(img);
+                    fallWrap.appendChild(img);
+                    container.appendChild(fallWrap);
                 }
             }
 
