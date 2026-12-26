@@ -319,7 +319,7 @@ button[type="submit"].results-search-submit {
 }
 
 .switch-option[data-mode="simp"],
-.switch-option[data-mode="cats"] {
+.switch-option[data-mode="calm"] {
     order: 1;
 }
 
@@ -328,14 +328,14 @@ button[type="submit"].results-search-submit {
 }
 
 .switch-option[data-mode="trad"],
-.switch-option[data-mode="calm"] {
+.switch-option[data-mode="cats"] {
     order: 3;
 }
 
 #scriptToggle:not(:checked)~.switch-option[data-mode="simp"],
 #scriptToggle:checked~.switch-option[data-mode="trad"],
-#modeToggle:not(:checked)~.switch-option[data-mode="cats"],
-#modeToggle:checked~.switch-option[data-mode="calm"] {
+#modeToggle:not(:checked)~.switch-option[data-mode="calm"],
+#modeToggle:checked~.switch-option[data-mode="cats"] {
     color: var(--accent-text);
     background: #fff;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);

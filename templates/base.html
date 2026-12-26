@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="calm-mode">
 
 <head>
     <meta charset="UTF-8">
@@ -11,10 +11,8 @@
     <script>
         (function () {
             try {
-                var saved = localStorage.getItem('calmMode');
-                var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-                if (saved === 'true' || (saved === null && prefersReduced)) {
-                    document.documentElement.classList.add('calm-mode');
+                if (localStorage.getItem('catMode') === 'true') {
+                    document.documentElement.classList.remove('calm-mode');
                 }
             } catch (e) {}
         })();
@@ -31,10 +29,10 @@
 
     <div class="mode-switch-dock" title="Switch between calm mode and cat mode">
         <label class="switch-label mode-switch-label" for="modeToggle">
-            <input type="checkbox" id="modeToggle" aria-label="Toggle normal calm mode">
-            <span class="switch-option" data-mode="cats" title="Cat">猫</span>
-            <span class="switch-slider"></span>
+            <input type="checkbox" id="modeToggle" aria-label="Toggle cat mode">
             <span class="switch-option" data-mode="calm" title="Calm">静</span>
+            <span class="switch-slider"></span>
+            <span class="switch-option" data-mode="cats" title="Cat">猫</span>
         </label>
     </div>
 
@@ -69,25 +67,25 @@
                 }
             }
 
-            function applyCalmMode(isCalm) {
-                document.documentElement.classList.toggle('calm-mode', isCalm);
-                if (!isCalm) {
+            function applyCatMode(isCatMode) {
+                document.documentElement.classList.toggle('calm-mode', !isCatMode);
+                if (isCatMode) {
                     spawnCatboys();
                 }
             }
 
-            const isInitialCalm = document.documentElement.classList.contains('calm-mode');
+            const isInitialCatMode = !document.documentElement.classList.contains('calm-mode');
             if (modeToggle) {
-                modeToggle.checked = isInitialCalm;
+                modeToggle.checked = isInitialCatMode;
                 modeToggle.addEventListener('change', function () {
-                    const isCalm = this.checked;
-                    applyCalmMode(isCalm);
+                    const isCatMode = this.checked;
+                    applyCatMode(isCatMode);
                     try {
-                        localStorage.setItem('calmMode', isCalm ? 'true' : 'false');
+                        localStorage.setItem('catMode', isCatMode ? 'true' : 'false');
                     } catch (e) {}
                 });
             }
-            applyCalmMode(isInitialCalm);
+            applyCatMode(isInitialCatMode);
         });
     </script>
 </body>
