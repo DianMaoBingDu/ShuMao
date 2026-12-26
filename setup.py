@@ -28,11 +28,9 @@ HSK30_URL = 'https://raw.githubusercontent.com/ivankra/hsk30/master/hsk30.csv'
 TATOEBA_API_URL = 'https://api.github.com/repos/leonsilicon/tatoeba-sentence-pairs-in-mandarin-chinese-english/contents/data'
 HANZI_WRITER_TAR_URL = 'https://github.com/chanind/hanzi-writer-data/archive/refs/heads/master.tar.gz'
 
-USER_AGENT = 'ShuMao-Setup/1.0 (+https://github.com/DianMaoBingDu/ShuMao)'
-
 
 def fetch_bytes(url):
-    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+    req = urllib.request.Request(url)
     with urllib.request.urlopen(req, timeout=120) as resp:
         return resp.read()
 

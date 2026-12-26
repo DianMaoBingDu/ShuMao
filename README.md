@@ -39,11 +39,11 @@ Server startup is nearly instant because Stanza models load lazily on the first 
 
 ## Technical Architecture
 ShuMao is powered by a Python Flask web server serving a vanilla HTML/CSS/JS frontend.
-Dictionary entries, HSK 3.0 per-reading levels, normalized pinyin (`u:`/`ü`/`v` and tone-marked search), and example sentences are stored in a SQLite database with FTS5 full-text search.
+Dictionary entries, HSK 3.0 per-reading levels, normalized pinyin, and example sentences are stored in a SQLite database with FTS5 full-text search.
 
 ## Features
 - Chinese, English, numbered pinyin (`nv3`, `mao1`), and tone-marked pinyin (`nǚ`, `māo`) search
-- Simplified / Traditional toggle (`简 / 繁`) and Catboy / Calm mode toggle (`猫 / 静`), both persisted in `localStorage`
+- Simplified / Traditional toggle (`简 / 繁`) persisted in `localStorage`
 - Character breakdown with canonical traditional forms and interactive Hanzi Writer stroke-order animations
 - Offline WebAssembly handwriting recognition (HanziLookup)
 - Sentence analysis with lazy-loaded Stanza (`zh-hans` / `zh-hant`) and dictionary-guided fallback splitting
