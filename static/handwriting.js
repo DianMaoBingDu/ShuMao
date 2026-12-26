@@ -16,11 +16,19 @@ class HandwritingBoard {
         this.bindEvents();
     }
 
+    getColors() {
+        const styles = getComputedStyle(document.documentElement);
+        return {
+            stroke: styles.getPropertyValue('--hw-stroke').trim() || '#4a4a4a',
+            grid: styles.getPropertyValue('--hw-grid').trim() || '#ccc'
+        };
+    }
+
     setupCanvas() {
         this.ctx.lineCap = 'round';
         this.ctx.lineJoin = 'round';
         this.ctx.lineWidth = 5;
-        this.ctx.strokeStyle = '#4a4a4a';
+        this.ctx.strokeStyle = this.getColors().stroke;
     }
 
     drawGrid() {
@@ -29,7 +37,7 @@ class HandwritingBoard {
         this.ctx.save();
         this.ctx.setLineDash([2, 4]);
         this.ctx.lineWidth = 0.5;
-        this.ctx.strokeStyle = "#ccc";
+        this.ctx.strokeStyle = this.getColors().grid;
 
         this.ctx.beginPath();
         // Border
@@ -62,7 +70,7 @@ class HandwritingBoard {
 
             this.ctx.beginPath();
             this.ctx.lineWidth = 5;
-            this.ctx.strokeStyle = '#4a4a4a';
+            this.ctx.strokeStyle = this.getColors().stroke;
             this.ctx.setLineDash([]);
             this.ctx.moveTo(pos.x, pos.y);
         };
@@ -157,7 +165,7 @@ class HandwritingBoard {
         this.ctx.lineCap = 'round';
         this.ctx.lineJoin = 'round';
         this.ctx.lineWidth = 5;
-        this.ctx.strokeStyle = '#4a4a4a';
+        this.ctx.strokeStyle = this.getColors().stroke;
         this.ctx.setLineDash([]);
 
         this.strokes.forEach(stroke => {
@@ -280,6 +288,8 @@ function initHandwriting(containerId, inputId, toggleId) {
             setOpen(false);
         }
     });
+
+    document.addEventListener('shumao:themechange', () => board.redraw());
 
     return board;
 }
