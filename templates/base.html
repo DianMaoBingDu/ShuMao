@@ -10,6 +10,7 @@
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='logo.png') }}">
     <script>
         (function () {
+            document.documentElement.classList.add('switches-loading');
             try {
                 if (localStorage.getItem('catMode') === 'true') {
                     document.documentElement.classList.remove('calm-mode');
@@ -158,6 +159,12 @@
                     darkQuery.addListener(onSchemeChange);
                 }
             }
+
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    document.documentElement.classList.remove('switches-loading');
+                });
+            });
         });
     </script>
 </body>

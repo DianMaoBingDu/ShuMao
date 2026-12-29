@@ -534,6 +534,12 @@ button[type="submit"].results-search-submit {
     transform: translateX(20px);
 }
 
+html.switches-loading .switch-option,
+html.switches-loading .switch-slider,
+html.switches-loading .switch-slider::before {
+    transition: none !important;
+}
+
 /* Result Cards */
 .result-card {
     background: var(--card-bg);
