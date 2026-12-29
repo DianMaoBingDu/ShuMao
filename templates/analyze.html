@@ -14,7 +14,7 @@
 	<h1 class="page-title">Sentence Analysis</h1>
 	<p class="page-subtitle">Break down Chinese sentences into words</p>
 
-	<form action="/analyze" method="get" class="analyze-form">
+	<form action="/analyze" method="post" class="analyze-form">
 		<textarea name="text" id="analyzeInput" rows="4" placeholder="{{ '我喜歡可愛的貓' if model=='hant' else '我喜欢可爱的猫' }}">{{ text }}</textarea>
 		<div class="analyze-footer">
 			<div class="script-switch">

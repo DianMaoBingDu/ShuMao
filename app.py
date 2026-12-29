@@ -1,11 +1,15 @@
 from flask import Flask, render_template, request, g
 from markupsafe import Markup, escape
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+import json
+import logging
 import sqlite3
 import re
 import random
 import os
+import sys
 import threading
+import time
 from convert import (
     decode_pinyin,
     is_cjk_char,
@@ -18,10 +22,100 @@ app = Flask(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE = os.path.join(BASE_DIR, 'resources', 'dictionary.db')
 
-# Lazy-load Stanza pipelines on first /analyze request so server startup is instant
+MAX_LOG_TEXT_CHARS = 120
+_BOT_UA_RE = re.compile(
+    r'bot|crawl|spider|slurp|mediapartners|facebookexternalhit|preview|'
+    r'curl|wget|python-requests|httpx|go-http-client|headless|uptime|monitor',
+    re.IGNORECASE,
+)
+
+
+def _configure_logging():
+    log = logging.getLogger('shumao')
+    level_name = os.environ.get('LOG_LEVEL', 'INFO').upper()
+    level = getattr(logging, level_name, None)
+    log.setLevel(level if isinstance(level, int) else logging.INFO)
+    if not log.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(
+            logging.Formatter(
+                '%(asctime)s %(levelname)-8s %(name)s: %(message)s',
+                datefmt='%Y-%m-%d %H:%M:%S',
+            )
+        )
+        log.addHandler(handler)
+    log.propagate = False
+    return log
+
+
+logger = _configure_logging()
+
+
+def _format_log_text(text, max_chars=MAX_LOG_TEXT_CHARS):
+    """Format arbitrary text as a single-line, JSON-escaped value keeping CJK readable."""
+    if len(text) > max_chars:
+        text = text[:max_chars] + '...'
+    return json.dumps(text, ensure_ascii=False)
+
+
+def _get_referrer_tag():
+    raw_ref = request.referrer
+    if not raw_ref:
+        return 'direct'
+    try:
+        ref_host = (urlsplit(raw_ref).hostname or '').lower()
+    except ValueError:
+        return None
+    if not ref_host:
+        return None
+    req_host = (urlsplit(f'http://{request.host}').hostname or '').lower()
+    if ref_host == req_host:
+        return None
+    return ref_host
+
+
+@app.before_request
+def _start_request_timer():
+    g._req_start = time.perf_counter()
+
+
+@app.after_request
+def _log_request(response):
+    if request.endpoint == 'static' or request.path.startswith('/static/'):
+        return response
+
+    start = getattr(g, '_req_start', None)
+    duration_ms = (time.perf_counter() - start) * 1000 if start is not None else 0.0
+
+    parts = [f'{request.method} {request.path} {response.status_code} {duration_ms:.1f}ms']
+    meta = getattr(g, '_log_meta', None)
+    if meta:
+        for k, v in meta.items():
+            parts.append(f'{k}={v}')
+
+    ref = _get_referrer_tag()
+    if ref and (
+        ref != 'direct'
+        or (not meta and response.status_code == 200 and request.endpoint in ('index', 'about', 'search', 'analyze'))
+    ):
+        parts.append(f'ref={ref}')
+
+    ua = request.user_agent.string or ''
+    if ua and _BOT_UA_RE.search(ua):
+        parts.append('bot=1')
+
+    logger.info(' '.join(parts))
+    return response
+
+
+# Preload Stanza pipelines in the background shortly after boot so server startup stays instant
+# and /analyze requests don't wait on model loading. Set STANZA_PRELOAD=0 to disable.
 stanza_model_dir = os.path.join(BASE_DIR, 'resources', 'stanza_resources')
 _stanza_pipelines = {}
 _stanza_lock = threading.Lock()
+_stanza_preload_enabled = os.environ.get('STANZA_PRELOAD', '1').lower() not in ('0', 'false', 'no', 'off')
+_stanza_preload_started = False
+_stanza_preload_lock = threading.Lock()
 
 
 def get_stanza_pipeline(model):
@@ -34,7 +128,8 @@ def get_stanza_pipeline(model):
             return _stanza_pipelines[lang]
         import stanza
         os.makedirs(stanza_model_dir, exist_ok=True)
-        print(f"Loading Stanza pipeline ({lang})...")
+        load_start = time.perf_counter()
+        logger.info('Loading Stanza pipeline (%s)...', lang)
         pipeline = stanza.Pipeline(
             lang,
             model_dir=stanza_model_dir,
@@ -42,8 +137,41 @@ def get_stanza_pipeline(model):
             download_method=None,
         )
         _stanza_pipelines[lang] = pipeline
-        print(f"Stanza pipeline ({lang}) loaded!")
+        logger.info('Stanza pipeline (%s) loaded in %.1fms', lang, (time.perf_counter() - load_start) * 1000)
         return pipeline
+
+
+def _preload_stanza_pipelines(delay_seconds=1.0):
+    """Warm up installed Stanza pipelines in the background after server boot."""
+    if delay_seconds > 0:
+        time.sleep(delay_seconds)
+    for model, lang in (('hans', 'zh-hans'), ('hant', 'zh-hant')):
+        if not os.path.isdir(os.path.join(stanza_model_dir, lang)):
+            logger.info('Skipping Stanza preload (%s): model directory not found', lang)
+            continue
+        try:
+            get_stanza_pipeline(model)
+        except Exception as e:
+            logger.error('Failed to preload Stanza pipeline (%s): %s: %s', lang, type(e).__name__, e)
+
+
+def _start_stanza_preload():
+    global _stanza_preload_started
+    if not _stanza_preload_enabled:
+        return
+    with _stanza_preload_lock:
+        if _stanza_preload_started:
+            return
+        _stanza_preload_started = True
+    thread = threading.Thread(
+        target=_preload_stanza_pipelines,
+        name='stanza-preload',
+        daemon=True,
+    )
+    thread.start()
+
+
+_start_stanza_preload()
 
 def get_db():
     db = getattr(g, '_database', None)
@@ -438,7 +566,7 @@ def search():
             fts_hsk_rows = query_db(fts_hsk_sql, [fts_query])
             add_unique_results(fts_hsk_rows, 'fts')
     except Exception as e:
-        print(f"FTS Error: {e}")
+        logger.warning('FTS error for q=%s: %s', _format_log_text(query), e)
 
     all_results = list(results_by_id.values())
     
@@ -646,6 +774,12 @@ def search():
         result.pop('traditional_variants', None)
         result.pop('definition_list', None)
     
+    g._log_meta = {
+        'q': _format_log_text(query),
+        'results': total_results,
+        'page': page,
+    }
+
     return render_template('results.html', 
                          query=query,
                          results=paginated_results,
@@ -785,22 +919,25 @@ def build_segment_data(word, flag, rows):
     return segment_data
 
 
-@app.route('/analyze')
+@app.route('/analyze', methods=['GET', 'POST'])
 def analyze():
-    if 'text' in request.args:
-        text = request.args.get('text', '').strip()
-        model = request.args.get('model', 'hans').strip()
+    params = request.form if request.method == 'POST' else request.args
+    if request.method == 'POST' or 'text' in params:
+        text = params.get('text', '').strip()
+        model = params.get('model', 'hans').strip()
         if model not in ('hans', 'hant'):
             model = 'hans'
         if not text:
             text = "我喜欢可爱的猫" if model == 'hans' else "我喜歡可愛的貓"
-        truncated = len(text) > MAX_ANALYZE_CHARS
+        orig_len = len(text)
+        truncated = orig_len > MAX_ANALYZE_CHARS
         if truncated:
             text = text[:MAX_ANALYZE_CHARS]
-        explicit_model = 'model' in request.args
+        explicit_model = (request.method == 'POST') or ('model' in params)
     else:
         text = ""
         model = "hans"
+        orig_len = 0
         truncated = False
         explicit_model = False
 
@@ -815,10 +952,27 @@ def analyze():
             truncated=False,
         )
 
+    g._log_meta = {
+        'model': model,
+        'len': orig_len,
+        'trunc': int(truncated),
+        'text': _format_log_text(text),
+    }
+
     try:
         nlp = get_stanza_pipeline(model)
         doc = nlp(text)
     except Exception as e:
+        g._log_meta['ok'] = 0
+        logger.error(
+            'Stanza analysis failed (model=%s, len=%d, text=%s): %s: %s',
+            model,
+            orig_len,
+            _format_log_text(text),
+            type(e).__name__,
+            e,
+            exc_info=logger.isEnabledFor(logging.DEBUG),
+        )
         return render_template(
             'analyze.html',
             text=text,

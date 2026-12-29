@@ -35,7 +35,7 @@ python app.py
 # or:
 flask --app app run
 ```
-Server startup is nearly instant because Stanza models load lazily on the first `/analyze` request.
+Server startup stays fast because installed Stanza models preload in the background shortly after boot (set `STANZA_PRELOAD=0` to disable preloading, and `LOG_LEVEL=DEBUG` for verbose logs).
 
 ## Technical Architecture
 ShuMao is powered by a Python Flask web server serving a vanilla HTML/CSS/JS frontend.
